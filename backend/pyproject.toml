@@ -20,7 +20,9 @@ packages = ["app"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+# Live tests call the real Drive API: excluded by default, run them with `pytest -m live`.
+addopts = "-ra --strict-markers -m 'not live'"
+markers = ["live: calls real external services (needs DRIVE_API_KEY and DRIVE_TEST_FOLDER_URL)"]
 
 [tool.ruff]
 line-length = 100
