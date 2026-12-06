@@ -40,7 +40,10 @@ select = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
-packages = ["app"]
+# Tests are type-checked too. Module names come from their path (tests.services.drive.conftest),
+# so the several conftest.py files don't clash.
+files = ["app", "tests"]
+explicit_package_bases = true
 # Understands Pydantic models and settings (field defaults, env-loaded BaseSettings).
 plugins = ["pydantic.mypy"]
 
