@@ -16,6 +16,7 @@ uv export --no-dev --no-hashes --no-emit-project | grep -E '^[a-z]' | sed 's/==.
 |---|---|---|---|---|
 | fastapi | 0.165.2 | MIT | Yes | Web framework |
 | uvicorn | 0.55.0 | BSD-3-Clause | Yes | ASGI server |
+| pydantic-settings | 2.16.4 | MIT | Yes | Settings from environment and `.env` |
 
 ## Runtime: transitive dependencies
 
@@ -30,6 +31,7 @@ uv export --no-dev --no-hashes --no-emit-project | grep -E '^[a-z]' | sed 's/==.
 | opentelemetry-api | 1.46.1 | Apache-2.0 | Yes | Keep NOTICE file if redistributed |
 | pydantic | 2.14.4 | MIT | Yes | |
 | pydantic-core | 2.50.5 | MIT | Yes | |
+| python-dotenv | 1.2.4 | BSD-3-Clause | Yes | |
 | starlette | 1.10.0 | BSD-3-Clause | Yes | |
 | typing-extensions | 4.16.0 | PSF-2.0 | Yes | |
 | typing-inspection | 0.4.5 | MIT | Yes | |

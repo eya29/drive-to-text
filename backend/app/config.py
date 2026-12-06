@@ -1,0 +1,32 @@
+"""Application settings, read from environment variables or a local .env file.
+
+Every setting is documented in .env.example at the repository root.
+"""
+
+from functools import lru_cache
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BYTES_PER_MB = 1024 * 1024
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    drive_api_key: SecretStr = Field(min_length=1)
+    drive_request_timeout_seconds: float = Field(default=30.0, gt=0)
+    max_file_size_mb: int = Field(default=25, gt=0)
+
+    @property
+    def max_file_size_bytes(self) -> int:
+        return self.max_file_size_mb * BYTES_PER_MB
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
