@@ -17,6 +17,7 @@ uv export --no-dev --no-hashes --no-emit-project | grep -E '^[a-z]' | sed 's/==.
 | fastapi | 0.165.2 | MIT | Yes | Web framework |
 | uvicorn | 0.55.0 | BSD-3-Clause | Yes | ASGI server |
 | pydantic-settings | 2.16.4 | MIT | Yes | Settings from environment and `.env` |
+| httpx | 0.29.0 | BSD-3-Clause | Yes | HTTP client for the Drive API |
 
 ## Runtime: transitive dependencies
 
@@ -25,8 +26,10 @@ uv export --no-dev --no-hashes --no-emit-project | grep -E '^[a-z]' | sed 's/==.
 | annotated-doc | 0.0.7 | MIT | Yes | |
 | annotated-types | 0.8.0 | MIT | Yes | |
 | anyio | 4.16.0 | MIT | Yes | |
+| certifi | 2026.11.20 | MPL-2.0 | Yes, unmodified | Weak, file-level copyleft: shipping it unmodified in a closed-source product is allowed; changes to certifi's own files would have to be published |
 | click | 8.5.1 | BSD-3-Clause | Yes | |
 | h11 | 0.16.0 | MIT | Yes | |
+| httpcore | 1.0.9 | BSD-3-Clause | Yes | |
 | idna | 3.21 | BSD-3-Clause | Yes | |
 | opentelemetry-api | 1.46.1 | Apache-2.0 | Yes | Keep NOTICE file if redistributed |
 | pydantic | 2.14.4 | MIT | Yes | |
@@ -46,4 +49,11 @@ Used for linting, type checking and tests. They are never part of the running ap
 | mypy | MIT | |
 | pytest | MIT | |
 | httpx2 | BSD-3-Clause | HTTP client behind FastAPI's `TestClient`, which Starlette now asks for instead of httpx |
+| respx | BSD-3-Clause | Mocks httpx requests in the Drive client tests |
 | pre-commit | MIT | Installed separately, not through `uv.lock` |
+
+## External services
+
+| Service | Terms | Note |
+|---|---|---|
+| Google Drive API v3 | [Google APIs Terms of Service](https://developers.google.com/terms) | Used read-only with an API key to list and download files from public folders |
