@@ -1,0 +1,55 @@
+[project]
+name = "drive-to-text-backend"
+version = "0.1.0"
+description = "Drive-to-Text API: list a public Google Drive folder and extract text from its PDFs and images"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "fastapi>=0.165.2",
+    "uvicorn>=0.55.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors
+    "W",     # pycodestyle warnings
+    "F",     # pyflakes
+    "I",     # isort (import order)
+    "UP",    # pyupgrade (modern syntax)
+    "B",     # bugbear (likely bugs)
+    "SIM",   # simplify
+    "ASYNC", # async pitfalls (blocking calls in async code)
+    "RUF",   # ruff-specific checks
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["app"]
+# Understands Pydantic models and settings (field defaults, env-loaded BaseSettings).
+plugins = ["pydantic.mypy"]
+
+[dependency-groups]
+dev = [
+    # HTTP client behind FastAPI's TestClient. Starlette deprecated plain httpx for its
+    # test client and asks for httpx2 instead.
+    "httpx2>=2.18.0",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
