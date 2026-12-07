@@ -2,9 +2,13 @@
 
 import subprocess
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.api.health import UNAVAILABLE_MESSAGE
 from tests.fakes import FakeRunner
+
+TWO_PACKS = b"List of available languages (2):\neng\nfra\n"  # Arabic is missing
 
 
 def test_ready_when_tesseract_has_every_language(client: TestClient, tesseract: FakeRunner) -> None:
@@ -16,39 +20,41 @@ def test_ready_when_tesseract_has_every_language(client: TestClient, tesseract: 
     assert args == ["tesseract", "--list-langs"]
 
 
-def test_unavailable_when_a_language_pack_is_missing(
-    client: TestClient, tesseract: FakeRunner
+@pytest.mark.parametrize(
+    ("tesseract_answer", "logged_reason"),
+    [
+        pytest.param(FakeRunner(stdout=TWO_PACKS), "ara", id="missing-pack"),
+        pytest.param(FakeRunner(error=FileNotFoundError()), "not installed", id="no-tesseract"),
+        pytest.param(
+            FakeRunner(error=subprocess.TimeoutExpired("tesseract", 10)), "in time", id="hung"
+        ),
+    ],
+)
+def test_unavailable_answers_503_and_logs_why(
+    client: TestClient,
+    tesseract: FakeRunner,
+    caplog: pytest.LogCaptureFixture,
+    tesseract_answer: FakeRunner,
+    logged_reason: str,
 ) -> None:
-    tesseract.stdout = b"List of available languages (2):\neng\nfra\n"
+    tesseract.stdout, tesseract.error = tesseract_answer.stdout, tesseract_answer.error
 
     response = client.get("/api/health/ready")
 
     assert response.status_code == 503
-    assert response.json()["status"] == "unavailable"
-    assert "ara" in response.json()["detail"]
+    assert response.json() == {"status": "unavailable", "detail": UNAVAILABLE_MESSAGE}
+    assert logged_reason in caplog.text
 
 
-def test_unavailable_when_tesseract_is_not_installed(
+def test_the_answer_does_not_say_how_the_server_is_installed(
     client: TestClient, tesseract: FakeRunner
 ) -> None:
-    tesseract.error = FileNotFoundError("tesseract")
+    tesseract.stdout = TWO_PACKS
 
-    response = client.get("/api/health/ready")
+    detail = client.get("/api/health/ready").json()["detail"]
 
-    assert response.status_code == 503
-    assert "not installed" in response.json()["detail"]
-
-
-def test_unavailable_when_tesseract_does_not_answer_in_time(
-    client: TestClient, tesseract: FakeRunner
-) -> None:
-    tesseract.error = subprocess.TimeoutExpired("tesseract", 10)
-
-    response = client.get("/api/health/ready")
-
-    assert response.status_code == 503
-    assert response.json()["status"] == "unavailable"
-    assert "in time" in response.json()["detail"]
+    assert "ara" not in detail
+    assert "Tesseract" not in detail
 
 
 def test_probing_often_starts_tesseract_once(client: TestClient, tesseract: FakeRunner) -> None:

@@ -2,7 +2,8 @@
 
 Health probes may call this every second, and anyone can call the endpoint. Each check
 starts a Tesseract process in a worker thread, the pool that extraction also uses, so the
-answer is cached for a while and only one check runs at a time.
+answer is cached for a while and only one check runs at a time, even when the probes that
+asked for it give up waiting.
 """
 
 import asyncio
@@ -19,6 +20,10 @@ from app.services.extraction.ocr import OcrLanguage
 CACHE_SECONDS = 30.0
 # `tesseract --list-langs` answers in milliseconds; a check never holds a thread for long.
 CHECK_TIMEOUT_SECONDS = 10.0
+CHECK_TIMED_OUT_MESSAGE = (
+    "Tesseract did not list its language packs in time. Check that `tesseract --list-langs` "
+    "runs on the server, and that the server is not overloaded."
+)
 
 
 class LanguageChecker(Protocol):
@@ -47,17 +52,27 @@ class OcrReadinessCheck:
         self._checker = checker
         self._cache_seconds = cache_seconds
         self._clock = clock
-        self._lock = asyncio.Lock()
         self._status: OcrStatus | None = None
         self._checked_at = 0.0
+        self._running: asyncio.Task[OcrStatus] | None = None
 
     async def check(self) -> OcrStatus:
-        # Callers that arrive during a check wait for it and share its answer.
-        async with self._lock:
-            if self._status is None or self._clock() - self._checked_at >= self._cache_seconds:
-                self._status = await asyncio.to_thread(self._check_now)
-                self._checked_at = self._clock()
+        if self._status is not None and self._clock() - self._checked_at < self._cache_seconds:
             return self._status
+        # Callers that arrive during a check wait for it and share its answer. The check is
+        # shielded: a probe that times out stops waiting, but the check still finishes and is
+        # cached, rather than leaving its thread running and the next probe starting another.
+        if self._running is None:
+            self._running = asyncio.create_task(self._refresh())
+        return await asyncio.shield(self._running)
+
+    async def _refresh(self) -> OcrStatus:
+        try:
+            self._status = await asyncio.to_thread(self._check_now)
+            self._checked_at = self._clock()
+            return self._status
+        finally:
+            self._running = None
 
     def _check_now(self) -> OcrStatus:
         try:
@@ -66,5 +81,5 @@ class OcrReadinessCheck:
             return OcrStatus(problem=str(error))
         except OcrTimeoutError:
             # Its own message is about images; this one says what failed here.
-            return OcrStatus(problem="Tesseract did not list its language packs in time")
+            return OcrStatus(problem=CHECK_TIMED_OUT_MESSAGE)
         return OcrStatus()

@@ -125,3 +125,22 @@ async def test_probes_that_arrive_together_share_one_check() -> None:
     assert all(status.is_ready for status in statuses)
     assert checker.calls == 1
     assert checker.most_running == 1
+
+
+@pytest.mark.anyio
+async def test_a_probe_that_gives_up_does_not_drop_the_check() -> None:
+    checker = SlowChecker()
+    readiness = OcrReadinessCheck(checker)
+
+    impatient = asyncio.create_task(readiness.check())
+    await asyncio.sleep(0.05)  # the check is running in its thread
+    impatient.cancel()
+    await asyncio.sleep(0)
+    patient = asyncio.create_task(readiness.check())  # arrives while the first check runs
+    await asyncio.sleep(0.05)
+    checker.release.set()
+
+    assert (await patient).is_ready
+    assert checker.calls == 1  # it joined the running check instead of starting another
+    assert (await readiness.check()).is_ready  # and the answer was cached
+    assert checker.calls == 1
