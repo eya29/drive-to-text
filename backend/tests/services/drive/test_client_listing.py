@@ -58,6 +58,74 @@ async def test_keeps_only_pdfs_and_images(respx_mock: respx.MockRouter, drive: D
     assert listing.skipped_count == 5
 
 
+async def test_lists_name_type_and_size_of_jpg_and_jpeg_files(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    # Drive reports both .jpg and .jpeg files as image/jpeg.
+    mock_folder(respx_mock)
+    respx_mock.get(LIST_URL).respond(
+        json={
+            "files": [
+                {"id": "a", "name": "photo.jpg", "mimeType": "image/jpeg", "size": "10"},
+                {"id": "b", "name": "PHOTO.JPEG", "mimeType": "image/jpeg", "size": "20"},
+            ]
+        }
+    )
+
+    listing = await drive.list_files(FOLDER)
+
+    assert [(f.name, f.mime_type, f.size_bytes) for f in listing.files] == [
+        ("photo.jpg", SupportedMimeType.JPEG, 10),
+        ("PHOTO.JPEG", SupportedMimeType.JPEG, 20),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "mime_type"),
+    [
+        ("image.webp", "image/webp"),
+        ("image.heic", "image/heic"),
+        ("image.tiff", "image/tiff"),
+        ("image.bmp", "image/bmp"),
+        ("image.svg", "image/svg+xml"),
+        ("anim.gif", "image/gif"),
+        ("letter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("drawing", "application/vnd.google-apps.drawing"),
+        ("clip.mp4", "video/mp4"),
+        ("notes.txt", "text/plain"),
+        # The name is not trusted: only the type Drive detected counts.
+        ("fake.pdf", "application/octet-stream"),
+    ],
+)
+async def test_skips_everything_but_pdf_png_and_jpeg(
+    respx_mock: respx.MockRouter, drive: DriveClient, name: str, mime_type: str
+) -> None:
+    mock_folder(respx_mock)
+    respx_mock.get(LIST_URL).respond(
+        json={"files": [{"id": "x", "name": name, "mimeType": mime_type, "size": "10"}]}
+    )
+
+    listing = await drive.list_files(FOLDER)
+
+    assert listing.files == []
+    assert listing.skipped_count == 1
+
+
+async def test_skips_supported_file_without_size(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    # Size is shown to the user and checked against the limit, so a file without one is skipped.
+    mock_folder(respx_mock)
+    respx_mock.get(LIST_URL).respond(
+        json={"files": [{"id": "x", "name": "a.pdf", "mimeType": "application/pdf"}]}
+    )
+
+    listing = await drive.list_files(FOLDER)
+
+    assert listing.files == []
+    assert listing.skipped_count == 1
+
+
 async def test_empty_folder_returns_no_files(
     respx_mock: respx.MockRouter, drive: DriveClient
 ) -> None:
@@ -193,6 +261,8 @@ async def test_link_to_a_file_is_rejected(respx_mock: respx.MockRouter, drive: D
         (google_error(403, "forbidden"), DriveAccessDeniedError),
         (google_error(500, "backendError"), DriveUnavailableError),
         (httpx.Response(503, text="<html>Service Unavailable</html>"), DriveUnavailableError),
+        (httpx.Response(500, json={"error": "backend down"}), DriveUnavailableError),
+        (httpx.Response(500, json=["not", "an", "object"]), DriveUnavailableError),
         (httpx.Response(418, text="teapot"), UnexpectedDriveResponseError),
     ],
 )
