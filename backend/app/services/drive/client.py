@@ -7,7 +7,6 @@ so it never appears in request URLs and therefore never in logs.
 import asyncio
 import random
 from collections.abc import Awaitable, Callable
-from typing import Any
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -335,7 +334,7 @@ def _error_for(response: httpx.Response, not_found_error: DriveError) -> DriveEr
 def _error_details(response: httpx.Response) -> tuple[set[str], str]:
     """Pull the machine-readable reasons and the message out of a Google error body."""
     try:
-        body: Any = response.json()
+        body: object = response.json()
     except ValueError:
         return set(), ""
     error = body.get("error") if isinstance(body, dict) else None
