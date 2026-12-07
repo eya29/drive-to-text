@@ -1,6 +1,6 @@
 /** The whole flow, through the page as a user sees it, with a fake API the test drives. */
 
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -8,7 +8,8 @@ import { App } from "./App";
 import { ApiError, type ApiClient } from "./api/client";
 import type { BatchExport, DriveFile, FileResult, FolderListing, OcrLanguage } from "./api/types";
 import { NO_FILE_MESSAGE, NO_LANGUAGE_MESSAGE } from "./components/FilesScreen";
-import { batchExport, driveFile, listing } from "./test/fixtures";
+import { NO_EXPORT_HINT } from "./components/ResultsScreen";
+import { batchExport, done, driveFile, failed, listing, update } from "./test/fixtures";
 
 const FOLDER_URL = "https://drive.google.com/drive/folders/1Folder";
 const INVOICE = driveFile("invoice");
@@ -86,6 +87,13 @@ async function openFolder(api = new FakeApi()) {
   return { api, user };
 }
 
+async function startBatch(api = new FakeApi()) {
+  const opened = await openFolder(api);
+  await opened.user.click(screen.getByRole("button", { name: /extract text/i }));
+  await api.send(update(INVOICE.id, "pending"), update(SCAN.id, "pending"));
+  return opened;
+}
+
 describe("the start screen", () => {
   it("says when OCR is ready", async () => {
     render(<App api={new FakeApi()} />);
@@ -151,5 +159,88 @@ describe("the file list", () => {
 
     expect(screen.getByRole("button", { name: /extract text/i })).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent(NO_LANGUAGE_MESSAGE);
+  });
+
+  it("sends only the selected files and languages", async () => {
+    const { api, user } = await openFolder();
+
+    await user.click(screen.getByLabelText(`Select ${SCAN.name}`));
+    await user.click(screen.getByRole("button", { name: "Français" }));
+    await user.click(screen.getByRole("button", { name: /extract text/i }));
+
+    expect(api.batches[0]?.files).toEqual([INVOICE]);
+    expect(api.batches[0]?.languages).toEqual(["ara", "eng"]);
+  });
+
+  it("stays on the list and shows why when the API refuses the batch", async () => {
+    const { api, user } = await openFolder();
+
+    await user.click(screen.getByRole("button", { name: /extract text/i }));
+    await api.refuse(new ApiError("101 files were selected.", 400));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("101 files were selected.");
+    expect(screen.getByRole("heading", { name: "Client documents" })).toBeInTheDocument();
+  });
+});
+
+/** The progress row of the file with this name. */
+function statusRow(name: string) {
+  const item = within(screen.getByRole("list", { name: "Files" }))
+    .getByText(name)
+    .closest("li");
+  if (item === null) throw new Error(`No progress row for ${name}`);
+  return within(item);
+}
+
+describe("the batch", () => {
+  it("shows each file's status as it changes", async () => {
+    const { api } = await startBatch();
+    const row = statusRow;
+
+    expect(row(INVOICE.name).getByText("Pending")).toBeInTheDocument();
+    expect(row(SCAN.name).getByText("Pending")).toBeInTheDocument();
+
+    await api.send(done(INVOICE.id, "Invoice 42"), failed(SCAN.id, "This image is too large."));
+
+    expect(row("invoice.pdf").getByText("Done")).toBeInTheDocument();
+    expect(row("invoice.pdf").getByRole("button", { name: /view text/i })).toBeInTheDocument();
+    expect(row("scan.pdf").getByText("Failed")).toBeInTheDocument();
+    expect(row("scan.pdf").getByText("This image is too large.")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
+  });
+
+  it("opens the results when the batch completes, with the text of the first file read", async () => {
+    const { api } = await startBatch();
+    const results = [done(INVOICE.id, "Invoice 42"), failed(SCAN.id, "This image is too large.")];
+
+    await api.send(...results);
+    await api.complete(results);
+
+    expect(screen.getByRole("heading", { name: "1 of 2 files read" })).toBeInTheDocument();
+    expect(screen.getByText("Invoice 42")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /download json/i })).toBeEnabled();
+  });
+
+  it("shows a failed file's message for the user", async () => {
+    const { api, user } = await startBatch();
+    const results = [done(INVOICE.id, "Invoice 42"), failed(SCAN.id, "This image is too large.")];
+    await api.complete(results);
+
+    await user.click(screen.getByRole("button", { name: /scan\.pdf/ }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("This image is too large.");
+  });
+
+  it("stops the batch, keeps what was read, and offers no partial export", async () => {
+    const { api, user } = await startBatch();
+    await api.send(done(INVOICE.id, "Invoice 42"));
+
+    await user.click(screen.getByRole("button", { name: /stop the batch/i }));
+
+    expect(api.batches[0]?.signal?.aborted).toBe(true);
+    expect(screen.getByText(/batch stopped/i)).toBeInTheDocument();
+    expect(screen.getByText("Invoice 42")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /download json/i })).toBeDisabled();
+    expect(screen.getByText(new RegExp(NO_EXPORT_HINT))).toBeInTheDocument();
   });
 });
