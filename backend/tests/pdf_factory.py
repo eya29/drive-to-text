@@ -1,31 +1,48 @@
 """Build small, valid PDFs in tests, so no binary fixtures are committed.
 
-Each page gets its text drawn in Helvetica (WinAnsi encoding: Latin letters and accents).
-A page given as None has no content at all, like a scanned page without a text layer.
+Each page is one of:
+- a string: text drawn in Helvetica (WinAnsi encoding: Latin letters and accents);
+- an image: drawn over the whole page with no text layer, like a scanned page;
+- None: no content at all, like a blank page.
 """
 
+import zlib
 from collections.abc import Sequence
+
+from PIL import Image
 
 PDF_HEADER = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"
 CATALOG_ID, PAGES_ID, FONT_ID = 1, 2, 3
+LETTER_SIZE = (612, 792)  # points, 72 per inch
+
+PdfPage = str | Image.Image | None
 
 
-def make_pdf(page_texts: Sequence[str | None]) -> bytes:
+def make_pdf(pages: Sequence[PdfPage], page_size: tuple[int, int] = LETTER_SIZE) -> bytes:
     objects: dict[int, bytes] = {
         CATALOG_ID: b"<< /Type /Catalog /Pages 2 0 R >>",
         FONT_ID: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
         b"/Encoding /WinAnsiEncoding >>",
     }
+    width, height = page_size
     page_ids: list[int] = []
     next_id = FONT_ID + 1
-    for text in page_texts:
+    for page in pages:
         page_id, content_id = next_id, next_id + 1
         next_id += 2
-        stream = _content_stream(text)
-        objects[content_id] = b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream)
+        resources = b"/Font << /F1 3 0 R >>"
+        if isinstance(page, Image.Image):
+            image_id = next_id
+            next_id += 1
+            objects[image_id] = _image_xobject(page)
+            resources += b" /XObject << /Im1 %d 0 R >>" % image_id
+            stream = b"q %d 0 0 %d 0 0 cm /Im1 Do Q" % (width, height)
+        else:
+            stream = _text_stream(page)
+        objects[content_id] = _stream_object(b"", stream)
         objects[page_id] = (
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            b"/Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % content_id
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+            b"/Resources << %s >> /Contents %d 0 R >>" % (width, height, resources, content_id)
         )
         page_ids.append(page_id)
     kids = b" ".join(b"%d 0 R" % page_id for page_id in page_ids)
@@ -46,7 +63,18 @@ def make_pdf(page_texts: Sequence[str | None]) -> bytes:
     return bytes(pdf)
 
 
-def _content_stream(text: str | None) -> bytes:
+def _stream_object(dictionary: bytes, data: bytes) -> bytes:
+    return b"<< %s /Length %d >>\nstream\n%s\nendstream" % (dictionary, len(data), data)
+
+
+def _image_xobject(image: Image.Image) -> bytes:
+    grayscale = image.convert("L")
+    dictionary = b"/Type /XObject /Subtype /Image /Width %d /Height %d " % grayscale.size
+    dictionary += b"/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"
+    return _stream_object(dictionary, zlib.compress(grayscale.tobytes()))
+
+
+def _text_stream(text: str | None) -> bytes:
     if not text:
         return b""
     lines = b" T* ".join(b"(%s) Tj" % _escape(line) for line in text.split("\n"))

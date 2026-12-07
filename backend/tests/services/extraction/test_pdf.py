@@ -2,11 +2,14 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
 import pytest
+from PIL import Image
 from pypdf import PdfWriter
 
 from app.services.extraction.errors import CorruptPdfError, EncryptedPdfError
-from app.services.extraction.pdf import PdfPageText, extract_text_layer
+from app.services.extraction.pdf import PdfPageText, extract_text_layer, render_page
 from tests.pdf_factory import make_pdf
+
+BLACK, WHITE = 0, 255
 
 
 def test_reads_text_of_a_single_page() -> None:
@@ -126,3 +129,55 @@ def test_pdf_without_pages_is_reported_as_damaged() -> None:
     # PDFium refuses to load a document with zero pages.
     with pytest.raises(CorruptPdfError):
         extract_text_layer(make_pdf([]))
+
+
+# --- rendering pages for OCR ----------------------------------------------------
+
+OCR_DPI = 300
+NO_PIXEL_LIMIT = 10**9
+
+
+def test_renders_a_page_in_grayscale_at_the_requested_dpi() -> None:
+    image = render_page(make_pdf(["Hello"]), 0, dpi=OCR_DPI, max_pixels=NO_PIXEL_LIMIT)
+
+    # US Letter is 8.5 x 11 inches. pypdfium2 rounds each side up, so allow one pixel more.
+    width, height = image.size
+    assert image.mode == "L"
+    assert (width - 2550, height - 3300) in {(0, 0), (0, 1), (1, 0), (1, 1)}
+
+
+def test_renders_the_requested_page() -> None:
+    black_scan = Image.new("L", (40, 40), "black")
+    pdf = make_pdf(["Text page", black_scan])
+
+    text_page = render_page(pdf, 0, dpi=72, max_pixels=NO_PIXEL_LIMIT)
+    scanned_page = render_page(pdf, 1, dpi=72, max_pixels=NO_PIXEL_LIMIT)
+
+    assert text_page.getextrema()[1] == WHITE  # mostly white paper
+    assert scanned_page.getextrema() == (BLACK, BLACK)  # the scan covers the whole page
+
+
+def test_lowers_the_dpi_of_a_page_too_large_for_the_pixel_limit() -> None:
+    poster = make_pdf([None], page_size=(3370, 4768))  # A0, 47 x 66 inches
+
+    image = render_page(poster, 0, dpi=OCR_DPI, max_pixels=1_000_000)
+
+    width, height = image.size
+    assert width * height <= 1_000_000
+    assert width * height > 990_000  # as sharp as the limit allows
+    assert abs(width / height - 3370 / 4768) < 0.01  # proportions kept
+
+
+def test_rendering_a_protected_pdf_is_reported() -> None:
+    locked = _encrypt(make_pdf(["Secret"]), user_password="open-me", owner_password="owner")
+
+    with pytest.raises(EncryptedPdfError):
+        render_page(locked, 0, dpi=OCR_DPI, max_pixels=NO_PIXEL_LIMIT)
+
+
+def test_rendering_a_broken_page_is_reported_as_damaged() -> None:
+    pdf = make_pdf(["Page one", "Page two"])
+    broken = pdf.replace(b"/Kids [4 0 R 6 0 R]", b"/Kids [4 0 R 99 0 R]")
+
+    with pytest.raises(CorruptPdfError, match="damaged"):
+        render_page(broken, 1, dpi=OCR_DPI, max_pixels=NO_PIXEL_LIMIT)

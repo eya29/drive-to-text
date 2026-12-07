@@ -1,10 +1,15 @@
-"""Read the text layer of native PDFs with pypdfium2 (PDFium, BSD-3-Clause / Apache-2.0)."""
+"""Read PDFs with pypdfium2 (PDFium, BSD-3-Clause / Apache-2.0).
 
+Extracts the text layer of native PDFs, and renders pages without one to images for OCR.
+"""
+
+import math
 import threading
 from dataclasses import dataclass
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
+from PIL import Image
 
 from app.services.extraction.errors import CorruptPdfError, EncryptedPdfError
 from app.services.extraction.text import normalise_text
@@ -16,6 +21,9 @@ PDFIUM_LOCK = threading.Lock()
 # Opening fails with one of these when the file is protected rather than damaged: a missing
 # password, or a security handler PDFium doesn't support (certificate encryption, for example).
 PROTECTED_PDF_ERROR_CODES = frozenset({pdfium_c.FPDF_ERR_PASSWORD, pdfium_c.FPDF_ERR_SECURITY})
+
+# PDF page sizes are in points: 72 per inch.
+POINTS_PER_INCH = 72
 
 
 @dataclass(frozen=True)
@@ -36,6 +44,48 @@ def extract_text_layer(content: bytes) -> list[PdfPageText]:
             return [_read_page(document, index) for index in range(len(document))]
         finally:
             document.close()
+
+
+def render_page(content: bytes, index: int, *, dpi: int, max_pixels: int) -> Image.Image:
+    """Render one page as a grayscale image for OCR.
+
+    Renders at `dpi`, or lower for a page so large that the image would exceed `max_pixels`
+    (a poster-size page at 300 dpi takes hundreds of megabytes). The document is opened for
+    this page only, so PDFIUM_LOCK is held while one page renders, never during OCR.
+    Raises EncryptedPdfError or CorruptPdfError when the page can't be rendered.
+    """
+    with PDFIUM_LOCK:
+        document = open_pdf(content)
+        try:
+            page = document[index]
+            try:
+                width, height = page.get_size()
+                scale = _render_scale(width, height, dpi=dpi, max_pixels=max_pixels)
+                # Grayscale: a third of the memory of colour, and Tesseract binarises anyway.
+                bitmap = page.render(scale=scale, grayscale=True)
+                try:
+                    # The image keeps the bitmap's buffer, which pypdfium2 allocates in Python,
+                    # so closing the bitmap here doesn't free the pixels.
+                    image: Image.Image = bitmap.to_pil()
+                    return image
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+        except pdfium.PdfiumError as error:
+            raise CorruptPdfError() from error
+        finally:
+            document.close()
+
+
+def _render_scale(width: float, height: float, *, dpi: int, max_pixels: int) -> float:
+    """Pixels per point: `dpi`, unless the rendered image would exceed `max_pixels`."""
+    width, height = max(width, 1), max(height, 1)
+    # pypdfium2 rounds each side up, so the largest scale s keeps
+    # (width*s + 1) * (height*s + 1) <= max_pixels: the positive root of that quadratic.
+    area, sides = width * height, width + height
+    largest_scale = (math.sqrt(sides**2 + 4 * area * (max_pixels - 1)) - sides) / (2 * area)
+    return min(dpi / POINTS_PER_INCH, largest_scale)
 
 
 def open_pdf(content: bytes) -> pdfium.PdfDocument:
