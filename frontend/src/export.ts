@@ -9,7 +9,7 @@ const MAX_NAME_LENGTH = 60;
 export function exportFileName(folderName: string, generatedAt: string): string {
   const slug = folderName
     .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "") // é → e once the accent is split off
+    .replace(/\p{M}/gu, "") // é → e once the accent is split off
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
