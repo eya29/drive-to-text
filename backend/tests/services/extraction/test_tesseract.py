@@ -150,6 +150,52 @@ def test_missing_command_on_a_real_system_is_unavailable() -> None:
         engine.recognise(_page(), [ENGLISH])
 
 
+# --- installed language packs ----------------------------------------------------
+
+LIST_LANGS_OUTPUT = (
+    b'List of available languages in "/usr/share/tesseract-ocr/5/tessdata/" (4):\r\n'
+    b"ara\r\neng\r\nfra\r\nosd\r\n"
+)
+
+
+def test_check_languages_accepts_installed_packs() -> None:
+    runner = FakeRunner(stdout=LIST_LANGS_OUTPUT)
+
+    TesseractOcrEngine(run=runner).check_languages(list(OcrLanguage))
+
+    args, _, _ = runner.calls[0]
+    assert args == ["tesseract", "--list-langs"]
+
+
+def test_check_languages_names_every_missing_pack() -> None:
+    runner = FakeRunner(stdout=b"List of available languages (1):\neng\n")
+
+    with pytest.raises(OcrUnavailableError, match="language data for fra, ara is missing"):
+        TesseractOcrEngine(run=runner).check_languages([ENGLISH, FRENCH, ARABIC, FRENCH])
+
+
+def test_check_languages_ignores_the_header_line() -> None:
+    # The first line is always the header, even when it looks like a pack name.
+    runner = FakeRunner(stdout=b"eng\n")
+
+    with pytest.raises(OcrUnavailableError, match="language data for eng is missing"):
+        TesseractOcrEngine(run=runner).check_languages([ENGLISH])
+
+
+def test_check_languages_reports_a_failing_tesseract() -> None:
+    runner = FakeRunner(returncode=1, stderr=b"error")
+
+    with pytest.raises(OcrUnavailableError, match="could not list its language packs"):
+        TesseractOcrEngine(run=runner).check_languages([ENGLISH])
+
+
+def test_check_languages_reports_missing_tesseract() -> None:
+    runner = FakeRunner(error=FileNotFoundError("tesseract"))
+
+    with pytest.raises(OcrUnavailableError, match="Tesseract is not installed"):
+        TesseractOcrEngine(run=runner).check_languages([ENGLISH])
+
+
 # --- the real process runner ------------------------------------------------------
 
 

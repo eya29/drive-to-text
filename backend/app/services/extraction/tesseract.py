@@ -22,6 +22,8 @@ DEFAULT_TIMEOUT_SECONDS = 60.0
 LANGUAGE_SEPARATOR = "+"
 # Special file names: read the image from stdin, write the text to stdout.
 STDIN, STDOUT = "stdin", "stdout"
+# Prints a header line, then one installed language pack per line.
+LIST_LANGUAGES_OPTION = "--list-langs"
 # The image only travels through a pipe: the fastest compression is the best one.
 PNG_COMPRESS_LEVEL = 1
 # Tesseract starts one OpenMP thread per CPU core for each image. Images are recognised
@@ -71,6 +73,21 @@ class TesseractOcrEngine:
                 raise OcrUnavailableError(f"the language data for {language_list} is missing")
             raise OcrFailedError(_decode(result.stderr))
         return normalise_text(_decode(result.stdout))
+
+    def check_languages(self, languages: Sequence[OcrLanguage]) -> None:
+        """Raise OcrUnavailableError unless Tesseract runs and has every language pack.
+
+        Meant for startup and health checks, so a missing pack is reported before any file
+        fails because of it.
+        """
+        result = self._run([self._command, LIST_LANGUAGES_OPTION], b"")
+        if result.returncode != 0:
+            raise OcrUnavailableError("Tesseract could not list its language packs")
+        installed = {line.strip() for line in _decode(result.stdout).splitlines()[1:]}
+        missing = [language for language in dict.fromkeys(languages) if language not in installed]
+        if missing:
+            names = ", ".join(missing)
+            raise OcrUnavailableError(f"the language data for {names} is missing")
 
     def _run(self, args: Sequence[str], stdin: bytes) -> subprocess.CompletedProcess[bytes]:
         try:
