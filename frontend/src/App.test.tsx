@@ -2,13 +2,13 @@
 
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { ApiError, type ApiClient } from "./api/client";
 import type { BatchExport, DriveFile, FileResult, FolderListing, OcrLanguage } from "./api/types";
 import { NO_FILE_MESSAGE, NO_LANGUAGE_MESSAGE } from "./components/FilesScreen";
-import { NO_EXPORT_HINT } from "./components/ResultsScreen";
+import { COPY_REFUSED_MESSAGE, NO_EXPORT_HINT } from "./components/ResultsScreen";
 import { batchExport, done, driveFile, failed, listing, update } from "./test/fixtures";
 
 const FOLDER_URL = "https://drive.google.com/drive/folders/1Folder";
@@ -242,5 +242,35 @@ describe("the batch", () => {
     expect(screen.getByText("Invoice 42")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /download json/i })).toBeDisabled();
     expect(screen.getByText(new RegExp(NO_EXPORT_HINT))).toBeInTheDocument();
+  });
+});
+
+describe("copying a file's text", () => {
+  async function openResults() {
+    const opened = await startBatch();
+    const results = [done(INVOICE.id, "Invoice 42"), done(SCAN.id, "Scan")];
+    await opened.api.complete(results);
+    return opened;
+  }
+
+  it("copies the text and says so", async () => {
+    const { user } = await openResults();
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    await user.click(screen.getByRole("button", { name: /copy text/i }));
+
+    expect(writeText).toHaveBeenCalledWith("Invoice 42");
+    expect(screen.getByRole("button", { name: /copied/i })).toBeInTheDocument();
+  });
+
+  it("asks to select the text where the browser offers no clipboard", async () => {
+    // Plain HTTP on another host than localhost, for example: navigator.clipboard is undefined.
+    const { user } = await openResults();
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+
+    await user.click(screen.getByRole("button", { name: /copy text/i }));
+
+    expect(screen.getByText(COPY_REFUSED_MESSAGE)).toBeInTheDocument();
   });
 });
