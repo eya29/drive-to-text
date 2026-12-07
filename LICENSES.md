@@ -62,6 +62,18 @@ Two copyleft libraries appear in Pillow's SBOM (`pillow-*.dist-info/sboms/`) but
 - **libimagequant** (GPL-3.0) is not compiled in; `PIL.features.check("libimagequant")` returns `False`.
 - **FriBiDi** (LGPL-2.1) is not bundled. Pillow loads a copy already installed on the system, at run time, only to draw right-to-left text. The app never draws text; only the tests do, to build Arabic test images.
 
+## Runtime: system programs
+
+Installed with the operating system's package manager, not through `uv.lock`. The app runs Tesseract as a separate program and exchanges data through pipes; it does not link to it.
+
+| Program | Licence | Commercial use | Note |
+|---|---|---|---|
+| Tesseract OCR 5 | Apache-2.0 | Yes | Text recognition for images and scanned pages. Keep its licence notice when redistributed |
+| Tesseract language data (`eng`, `fra`, `ara`) | Apache-2.0 | Yes | Trained models from the `tessdata` repositories |
+| Leptonica | BSD-2-Clause | Yes | Image library Tesseract is built on |
+
+The system libraries that come with Tesseract in the Docker image are reviewed with the image itself.
+
 ## Runtime: transitive dependencies
 
 | Dependency | Version | Licence | Commercial use | Note |
@@ -101,6 +113,7 @@ Used for linting, type checking and tests. They are never part of the running ap
 | Dependency | Licence | Why it is not used |
 |---|---|---|
 | PyMuPDF / pymupdf4llm | AGPL-3.0 (or paid Artifex licence) | Network copyleft: a web app built on it must publish its full source to its users, which rules out closed-source commercial use without buying a licence. pypdfium2 covers the same needs (text layer, page rendering) under permissive licences |
+| pytesseract | Apache-2.0 | Licence is fine, but not needed. Calling Tesseract directly passes the image through a pipe instead of temporary files, and keeps the command path injectable instead of a module-level global |
 | pdfplumber | MIT | Licence is fine, but it is built on pdfminer.six and uses pypdfium2 itself to render pages, so it would add a second PDF parser on top of pypdfium2 for no gain here. Slower on large documents |
 
 ## External services
