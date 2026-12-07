@@ -139,7 +139,7 @@ async def test_link_to_a_file_is_rejected(respx_mock: respx.MockRouter, drive: D
         json={"id": FOLDER_ID, "name": "a.pdf", "mimeType": "application/pdf", "size": "1"}
     )
 
-    with pytest.raises(NotAFolderError):
+    with pytest.raises(NotAFolderError, match="file, not a folder"):
         await drive.list_files(FOLDER)
 
 

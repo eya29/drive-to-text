@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 from app.services.drive.errors import InvalidDriveUrlError, InvalidFolderIdError
 
 DRIVE_HOST = "drive.google.com"
+# Google Docs, Sheets and Slides files live here: a common wrong paste, worth its own message.
+DOCS_HOST = "docs.google.com"
 # Drive IDs are URL-safe base64-like strings. Validating them here also guarantees that an ID
 # can be put inside a Drive API query without escaping.
 DRIVE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{10,100}$")
@@ -36,7 +38,13 @@ def parse_folder_url(raw_url: str) -> FolderRef:
         text = f"https://{text}"
 
     parts = urlsplit(text)
-    if parts.scheme not in {"http", "https"} or (parts.hostname or "").lower() != DRIVE_HOST:
+    host = (parts.hostname or "").lower()
+    if host == DOCS_HOST:
+        raise InvalidDriveUrlError(
+            "This link points to a Google Docs, Sheets or Slides file, not a folder. "
+            "Paste the link of the folder that contains it."
+        )
+    if parts.scheme not in {"http", "https"} or host != DRIVE_HOST:
         raise InvalidDriveUrlError(
             "This is not a Google Drive folder link. It should start with "
             "https://drive.google.com/drive/folders/."
@@ -47,7 +55,8 @@ def parse_folder_url(raw_url: str) -> FolderRef:
 
     if "file" in segments:
         raise InvalidDriveUrlError(
-            "This link points to a single file. Paste the link of the folder that contains it."
+            "This link points to a file, not a folder. "
+            "Paste the link of the folder that contains it."
         )
 
     folder_id = _folder_id_from_path(segments) or _first(query.get("id"))

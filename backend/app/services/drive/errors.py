@@ -38,7 +38,8 @@ class FileNotAccessibleError(DriveError):
 class NotAFolderError(DriveError):
     def __init__(self) -> None:
         super().__init__(
-            "This link points to a file, not a folder. Paste the link of the folder instead."
+            "This link points to a file, not a folder. "
+            "Paste the link of the folder that contains it."
         )
 
 
