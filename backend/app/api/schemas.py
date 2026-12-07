@@ -4,6 +4,7 @@ A batch streams one FileResult per status change, then a BatchExport: every file
 result, which is also the JSON export the user downloads.
 """
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Self
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import MAX_FILES_PER_BATCH_CEILING
 from app.services.batch.models import FileStatus, FileUpdate
+from app.services.batch.progress import BatchProgress
 from app.services.extraction.models import ExtractionMethod
 from app.services.extraction.ocr import OcrLanguage
 from app.services.extraction.sniff import FileKind
@@ -116,26 +118,19 @@ class BatchExport(BaseModel):
     failed: int
     files: list[FileResult]  # in the order the files were selected
 
-
-class BatchExportBuilder:
-    """Keeps each file's latest state, in the order the files were selected."""
-
-    def __init__(self, languages: list[OcrLanguage]) -> None:
-        self._languages = languages
-        # Every file's first update is PENDING, sent in selection order; later updates
-        # replace its value and keep its place.
-        self._files: dict[str, FileResult] = {}
-
-    def record(self, result: FileResult) -> None:
-        self._files[result.file_id] = result
-
-    def build(self, generated_at: datetime) -> BatchExport:
-        files = list(self._files.values())
-        return BatchExport(
+    @classmethod
+    def from_progress(
+        cls,
+        progress: BatchProgress,
+        languages: Sequence[OcrLanguage],
+        generated_at: datetime,
+    ) -> Self:
+        files = progress.files
+        return cls(
             generated_at=generated_at,
-            languages=self._languages,
+            languages=list(languages),
             total=len(files),
-            done=sum(file.status is FileStatus.DONE for file in files),
-            failed=sum(file.status is FileStatus.FAILED for file in files),
-            files=files,
+            done=progress.count(FileStatus.DONE),
+            failed=progress.count(FileStatus.FAILED),
+            files=[FileResult.from_update(update) for update in files],
         )

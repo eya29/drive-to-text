@@ -10,13 +10,9 @@ from fastapi import APIRouter, Depends
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.dependencies import ServicesDep
-from app.api.schemas import (
-    BatchExportBuilder,
-    BatchRequest,
-    ErrorResponse,
-    FileResult,
-)
+from app.api.schemas import BatchExport, BatchRequest, ErrorResponse, FileResult
 from app.services.batch.models import FileRequest, FileUpdate
+from app.services.batch.progress import BatchProgress
 from app.services.extraction.ocr import OcrLanguage
 
 router = APIRouter(tags=["batches"])
@@ -66,11 +62,11 @@ async def stream_batch(
     Comment lines keep the connection alive while a long file is read. When the client
     disconnects, the files not yet started are cancelled.
     """
-    export = BatchExportBuilder(batch.languages)
+    progress = BatchProgress()
     # aclosing: stopping this stream early (the client left) also stops the batch.
     async with aclosing(batch.updates) as updates:
         async for update in updates:
-            result = FileResult.from_update(update)
-            export.record(result)
-            yield ServerSentEvent(event=FILE_EVENT, data=result)
-    yield ServerSentEvent(event=COMPLETE_EVENT, data=export.build(datetime.now(UTC)))
+            progress.record(update)
+            yield ServerSentEvent(event=FILE_EVENT, data=FileResult.from_update(update))
+    export = BatchExport.from_progress(progress, batch.languages, datetime.now(UTC))
+    yield ServerSentEvent(event=COMPLETE_EVENT, data=export)
