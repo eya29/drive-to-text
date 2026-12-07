@@ -68,6 +68,11 @@ export function orderedResults(state: BatchState): FileResult[] {
   return state.order.flatMap((id) => state.results[id] ?? []);
 }
 
+/** The file the results open on: the first one read, else the first one selected. */
+export function defaultFileId(state: BatchState): string | null {
+  return state.order.find((id) => state.results[id]?.status === "done") ?? state.order[0] ?? null;
+}
+
 export type StatusCounts = Record<FileStatus, number>;
 
 export function countStatuses(state: BatchState): StatusCounts {

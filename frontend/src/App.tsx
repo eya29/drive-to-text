@@ -3,24 +3,19 @@
  * follows from the state: no listing yet, a listing, or a batch.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
-import {
-  ApiError,
-  type ApiClient,
-  NETWORK_ERROR_MESSAGE,
-  createApiClient,
-  isAbort,
-} from "./api/client";
-import type { FolderListing } from "./api/types";
+import { type ApiClient, createApiClient } from "./api/client";
 import { FilesScreen } from "./components/FilesScreen";
 import { Header } from "./components/Header";
 import { ProgressScreen } from "./components/ProgressScreen";
 import { ResultsScreen } from "./components/ResultsScreen";
 import { StartScreen } from "./components/StartScreen";
 import { useBatch } from "./hooks/useBatch";
+import { useFolderListing } from "./hooks/useFolderListing";
 import { useNow } from "./hooks/useNow";
 import { useReadiness } from "./hooks/useReadiness";
+import { defaultFileId } from "./state/batch";
 
 const defaultApi = createApiClient();
 
@@ -31,11 +26,8 @@ export const LEAVE_RUNNING_BATCH_MESSAGE =
 
 export function App({ api = defaultApi }: { api?: ApiClient }) {
   const readiness = useReadiness(api);
-  const [url, setUrl] = useState("");
-  const [listing, setListing] = useState<FolderListing | null>(null);
-  const [listingError, setListingError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const listRequest = useRef<AbortController | null>(null);
+  const folder = useFolderListing(api);
+  const listing = folder.listing;
 
   const run = useBatch(api);
   const batch = run.batch;
@@ -45,38 +37,9 @@ export function App({ api = defaultApi }: { api?: ApiClient }) {
   const now = useNow(batch?.phase === "running");
   const elapsed = (run.finishedAt ?? now) - (run.startedAt ?? now);
 
-  useEffect(
-    () => () => {
-      listRequest.current?.abort();
-    },
-    [],
-  );
-
-  function listFolder(folderUrl: string) {
-    listRequest.current?.abort();
-    const request = new AbortController();
-    listRequest.current = request;
-    setUrl(folderUrl);
-    setLoading(true);
-    setListingError(null);
-    api.listFolder(folderUrl, request.signal).then(
-      (result) => {
-        setListing(result);
-        setLoading(false);
-      },
-      (error: unknown) => {
-        if (isAbort(error)) return;
-        setListingError(error instanceof ApiError ? error.message : NETWORK_ERROR_MESSAGE);
-        setLoading(false);
-      },
-    );
-  }
-
   function backToStart() {
-    listRequest.current?.abort();
+    folder.reset();
     run.reset();
-    setListing(null);
-    setLoading(false);
     setChosenView(null);
     setSelectedId(null);
   }
@@ -106,7 +69,7 @@ export function App({ api = defaultApi }: { api?: ApiClient }) {
         <ResultsScreen
           batch={batch}
           folderName={listing.folder.name}
-          selectedId={selectedId ?? firstDone(batch.order, batch.results)}
+          selectedId={selectedId ?? defaultFileId(batch)}
           elapsedMilliseconds={elapsed}
           onSelect={setSelectedId}
           onBackToProgress={() => {
@@ -119,7 +82,7 @@ export function App({ api = defaultApi }: { api?: ApiClient }) {
     screen = (
       <FilesScreen
         key={listing.folder.id}
-        url={url}
+        url={folder.url}
         listing={listing}
         starting={run.starting}
         error={run.startError}
@@ -133,7 +96,12 @@ export function App({ api = defaultApi }: { api?: ApiClient }) {
     );
   } else {
     screen = (
-      <StartScreen initialUrl={url} loading={loading} error={listingError} onSubmit={listFolder} />
+      <StartScreen
+        initialUrl={folder.url}
+        loading={folder.loading}
+        error={folder.error}
+        onSubmit={folder.list}
+      />
     );
   }
 
@@ -143,11 +111,4 @@ export function App({ api = defaultApi }: { api?: ApiClient }) {
       {screen}
     </div>
   );
-}
-
-function firstDone(
-  order: readonly string[],
-  results: Readonly<Record<string, { status: string }>>,
-): string | null {
-  return order.find((id) => results[id]?.status === "done") ?? order[0] ?? null;
 }
