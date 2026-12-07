@@ -19,5 +19,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     restoreMocks: true,
+    // One time zone on every machine, so tests of local dates give the same answer.
+    env: { TZ: "Africa/Tunis" },
   },
 });

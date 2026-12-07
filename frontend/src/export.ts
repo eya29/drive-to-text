@@ -15,8 +15,21 @@ export function exportFileName(folderName: string, generatedAt: string): string 
     .replace(/^-+|-+$/g, "")
     .slice(0, MAX_NAME_LENGTH)
     .replace(/-+$/, "");
-  const date = generatedAt.slice(0, "yyyy-mm-dd".length);
-  return ["drive-to-text", slug, date].filter(Boolean).join("-") + ".json";
+  return ["drive-to-text", slug, localDate(generatedAt)].filter(Boolean).join("-") + ".json";
+}
+
+/**
+ * The day the user saw the batch end, as yyyy-mm-dd. The API's timestamp is in UTC, whose
+ * date is the day before or after near midnight in most of the world.
+ */
+function localDate(timestamp: string): string {
+  const date = new Date(timestamp);
+  const twoDigits = (value: number) => String(value).padStart(2, "0");
+  return [
+    String(date.getFullYear()),
+    twoDigits(date.getMonth() + 1),
+    twoDigits(date.getDate()),
+  ].join("-");
 }
 
 export function downloadExport(batchExport: BatchExport, folderName: string): void {

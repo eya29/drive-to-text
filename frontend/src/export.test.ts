@@ -16,6 +16,13 @@ describe("exportFileName", () => {
     expect(exportFileName(folder, GENERATED_AT)).toBe(name);
   });
 
+  it("dates the export with the user's day, not the day in UTC", () => {
+    // The tests run in Tunis time, UTC+1: 23:30 UTC is already the next day there.
+    expect(exportFileName("Notes", "2026-12-07T23:30:00Z")).toBe(
+      "drive-to-text-notes-2026-12-08.json",
+    );
+  });
+
   it("keeps a long folder name short, without a trailing dash", () => {
     const name = exportFileName(`${"a".repeat(59)} long folder name`, GENERATED_AT);
 
