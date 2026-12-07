@@ -45,15 +45,20 @@ def open_pdf(content: bytes) -> pdfium.PdfDocument:
 
 
 def _read_page(document: pdfium.PdfDocument, index: int) -> PdfPageText:
-    page = document[index]
+    # A document can open while one of its pages is broken (missing page object,
+    # unreadable content): that is a damaged PDF too, not an internal error.
     try:
-        text_page = page.get_textpage()
+        page = document[index]
         try:
-            raw_text = text_page.get_text_bounded()
+            text_page = page.get_textpage()
+            try:
+                raw_text = text_page.get_text_bounded()
+            finally:
+                text_page.close()
         finally:
-            text_page.close()
-    finally:
-        page.close()
+            page.close()
+    except pdfium.PdfiumError as error:
+        raise CorruptPdfError() from error
     return PdfPageText(index=index, text=normalise_text(raw_text))
 
 

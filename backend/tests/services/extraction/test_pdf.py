@@ -91,6 +91,16 @@ def test_damaged_pdf_is_reported(content: bytes) -> None:
         extract_text_layer(content)
 
 
+def test_pdf_with_a_missing_page_object_is_reported_as_damaged() -> None:
+    # The document opens, but its second page points to an object that does not exist.
+    pdf = make_pdf(["Page one", "Page two"])
+    broken = pdf.replace(b"/Kids [4 0 R 6 0 R]", b"/Kids [4 0 R 99 0 R]")
+    assert broken != pdf
+
+    with pytest.raises(CorruptPdfError, match="damaged"):
+        extract_text_layer(broken)
+
+
 def test_pdf_without_pages_is_reported_as_damaged() -> None:
     # PDFium refuses to load a document with zero pages.
     with pytest.raises(CorruptPdfError):
