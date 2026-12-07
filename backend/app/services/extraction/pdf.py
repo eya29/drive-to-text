@@ -12,6 +12,10 @@ from app.services.extraction.errors import CorruptPdfError, EncryptedPdfError
 # PDFium, in this module and any other, must hold this lock.
 PDFIUM_LOCK = threading.Lock()
 
+# Opening fails with one of these when the file is protected rather than damaged: a missing
+# password, or a security handler PDFium doesn't support (certificate encryption, for example).
+PROTECTED_PDF_ERROR_CODES = frozenset({pdfium_c.FPDF_ERR_PASSWORD, pdfium_c.FPDF_ERR_SECURITY})
+
 # PDFium replaces a hyphen at the end of a line, and the line break after it, with a marker:
 # U+FFFE from get_text_range, U+0002 from older text APIs. The hyphen and line break are put
 # back, so the text reads as it is printed.
@@ -48,7 +52,7 @@ def open_pdf(content: bytes) -> pdfium.PdfDocument:
     try:
         return pdfium.PdfDocument(content)
     except pdfium.PdfiumError as error:
-        if error.err_code == pdfium_c.FPDF_ERR_PASSWORD:
+        if error.err_code in PROTECTED_PDF_ERROR_CODES:
             raise EncryptedPdfError() from error
         raise CorruptPdfError() from error
 

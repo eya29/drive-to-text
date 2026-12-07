@@ -97,6 +97,16 @@ def test_password_protected_pdf_is_reported() -> None:
         extract_text_layer(locked)
 
 
+def test_unsupported_encryption_is_reported_as_protected_not_damaged() -> None:
+    # Certificate or custom security handlers: PDFium can't open them, but they aren't damaged.
+    encrypted = _encrypt(make_pdf(["Secret"]), user_password="", owner_password="owner")
+    custom_handler = encrypted.replace(b"/Filter /Standard", b"/Filter /Custom__")
+    assert custom_handler != encrypted
+
+    with pytest.raises(EncryptedPdfError, match="encrypted"):
+        extract_text_layer(custom_handler)
+
+
 def test_owner_password_only_pdf_is_still_read() -> None:
     # Restrictions such as "no copy" use an owner password; anyone can still open the file.
     restricted = _encrypt(make_pdf(["Readable"]), user_password="", owner_password="owner")
