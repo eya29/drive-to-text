@@ -55,6 +55,18 @@ class DriveConfigurationError(DriveError):
         )
 
 
+class DriveQuotaExceededError(DriveError):
+    """A daily quota is used up (for the API key, or downloads of one file).
+
+    Not retried: it lasts hours, not seconds.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Google Drive's usage limit has been reached for now. Try again in a few hours."
+        )
+
+
 class DriveAccessDeniedError(DriveError):
     def __init__(self) -> None:
         super().__init__("Google Drive refused access to this item.")

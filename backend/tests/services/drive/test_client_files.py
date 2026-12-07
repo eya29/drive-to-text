@@ -5,6 +5,7 @@ import respx
 from app.services.drive.client import DRIVE_API_URL, DriveClient
 from app.services.drive.errors import (
     DriveAccessDeniedError,
+    DriveQuotaExceededError,
     FileNotAccessibleError,
     FileTooLargeError,
     InvalidFileIdError,
@@ -113,6 +114,7 @@ async def test_download_sends_resource_key(
     [
         (google_error(404, "notFound"), FileNotAccessibleError),
         (google_error(403, "cannotDownloadAbusiveFile"), DriveAccessDeniedError),
+        (google_error(403, "downloadQuotaExceeded"), DriveQuotaExceededError),
     ],
 )
 async def test_download_maps_errors(

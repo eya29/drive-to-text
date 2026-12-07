@@ -9,6 +9,7 @@ from app.services.drive.client import (
     DriveClient,
 )
 from app.services.drive.errors import (
+    DriveQuotaExceededError,
     DriveRateLimitedError,
     DriveUnavailableError,
     FolderNotAccessibleError,
@@ -77,12 +78,24 @@ async def test_keeps_network_cause_when_giving_up(
     assert isinstance(raised.value.__cause__, httpx.ConnectError)
 
 
+@pytest.mark.parametrize(
+    ("response", "expected_error"),
+    [
+        (google_error(404, "notFound"), FolderNotAccessibleError),
+        # A daily quota lasts hours: retrying within seconds only wastes requests.
+        (google_error(403, "dailyLimitExceeded"), DriveQuotaExceededError),
+    ],
+)
 async def test_does_not_retry_permanent_errors(
-    respx_mock: respx.MockRouter, drive: DriveClient, sleep: RecordingSleep
+    respx_mock: respx.MockRouter,
+    drive: DriveClient,
+    sleep: RecordingSleep,
+    response: httpx.Response,
+    expected_error: type[Exception],
 ) -> None:
-    route = respx_mock.get(FOLDER_URL).mock(return_value=google_error(404, "notFound"))
+    route = respx_mock.get(FOLDER_URL).mock(return_value=response)
 
-    with pytest.raises(FolderNotAccessibleError):
+    with pytest.raises(expected_error):
         await drive.list_files(FOLDER)
 
     assert route.call_count == 1

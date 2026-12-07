@@ -16,6 +16,7 @@ from app.services.drive.errors import (
     DriveAccessDeniedError,
     DriveConfigurationError,
     DriveError,
+    DriveQuotaExceededError,
     DriveRateLimitedError,
     DriveUnavailableError,
     FileNotAccessibleError,
@@ -62,6 +63,10 @@ CONFIGURATION_REASONS = frozenset(
 )
 RATE_LIMIT_REASONS = frozenset(
     {"userRateLimitExceeded", "rateLimitExceeded", "RATE_LIMIT_EXCEEDED"}
+)
+# Daily quotas: the API key's, or the download quota of a much-downloaded file.
+QUOTA_REASONS = frozenset(
+    {"dailyLimitExceeded", "dailyLimitExceededUnreg", "downloadQuotaExceeded"}
 )
 
 
@@ -304,6 +309,8 @@ def _error_for(response: httpx.Response, not_found_error: DriveError) -> DriveEr
 
     if status == httpx.codes.TOO_MANY_REQUESTS or reasons & RATE_LIMIT_REASONS:
         return DriveRateLimitedError(retry_after)
+    if reasons & QUOTA_REASONS:
+        return DriveQuotaExceededError()
     if reasons & CONFIGURATION_REASONS or status == httpx.codes.UNAUTHORIZED:
         return DriveConfigurationError()
     if status == httpx.codes.BAD_REQUEST and "api key" in message.lower():

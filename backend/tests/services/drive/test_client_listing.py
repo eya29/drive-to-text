@@ -6,6 +6,7 @@ from app.services.drive.client import DRIVE_API_URL, FOLDER_MIME_TYPE, DriveClie
 from app.services.drive.errors import (
     DriveAccessDeniedError,
     DriveConfigurationError,
+    DriveQuotaExceededError,
     DriveRateLimitedError,
     DriveUnavailableError,
     FolderNotAccessibleError,
@@ -165,6 +166,7 @@ async def test_link_to_a_file_is_rejected(respx_mock: respx.MockRouter, drive: D
             ),
             DriveConfigurationError,
         ),
+        (google_error(403, "dailyLimitExceeded"), DriveQuotaExceededError),
         (google_error(403, "userRateLimitExceeded"), DriveRateLimitedError),
         (google_error(429, "rateLimitExceeded"), DriveRateLimitedError),
         (google_error(403, "forbidden"), DriveAccessDeniedError),
