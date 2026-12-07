@@ -12,6 +12,7 @@ JPEG_HEADER = b"\xff\xd8\xff\xe0\x00\x10JFIF"
         (b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj", FileKind.PDF),
         (b"%PDF-2.0\n", FileKind.PDF),
         (b"\xef\xbb\xbf\r\n%PDF-1.4\n", FileKind.PDF),  # junk before the header
+        (b"\x00" * 1023 + b"%PDF-1.4\n", FileKind.PDF),  # header starts on the last allowed byte
         (PNG_HEADER, FileKind.PNG),
         (JPEG_HEADER, FileKind.JPEG),
         (b"\xff\xd8\xff\xe1\x00\x18Exif", FileKind.JPEG),  # EXIF variant

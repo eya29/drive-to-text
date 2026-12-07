@@ -26,6 +26,7 @@ def detect_file_kind(content: bytes) -> FileKind | None:
         return FileKind.PNG
     if content.startswith(JPEG_SIGNATURE):
         return FileKind.JPEG
-    if PDF_SIGNATURE in content[:PDF_HEADER_SEARCH_BYTES]:
+    # The header must start within the first kilobyte; it may end a few bytes after it.
+    if content.find(PDF_SIGNATURE, 0, PDF_HEADER_SEARCH_BYTES + len(PDF_SIGNATURE) - 1) != -1:
         return FileKind.PDF
     return None
