@@ -46,6 +46,12 @@ describe("readServerSentEvents", () => {
     expect(events).toEqual([{ event: "file", data: "12" }]);
   });
 
+  it("keeps a CRLF whole when an empty chunk comes between its two characters", async () => {
+    const events = await readAll(["event: complete\r", "", "\ndata: {}\r\n\r\n"]);
+
+    expect(events).toEqual([{ event: "complete", data: "{}" }]);
+  });
+
   it("keeps a character whose bytes are split across chunks", async () => {
     const bytes = new TextEncoder().encode("data: نص\n\n");
     const split = bytes.indexOf(0xd9) + 1; // inside the first Arabic letter

@@ -53,6 +53,8 @@ class LineSplitter {
   private afterCarriageReturn = false;
 
   push(text: string): string[] {
+    // An empty chunk says nothing about the line break: the "\n" of a CRLF may still come.
+    if (text === "") return [];
     const lines: string[] = [];
     let start = this.afterCarriageReturn && text.startsWith("\n") ? 1 : 0;
     this.afterCarriageReturn = false;
