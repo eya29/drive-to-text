@@ -1,3 +1,5 @@
+/** The event stream reader: the standard's parsing rules, chunk boundaries and long lines. */
+
 import { describe, expect, it } from "vitest";
 
 import { streamOf } from "../test/streams";

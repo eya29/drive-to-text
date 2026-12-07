@@ -1,3 +1,7 @@
+/**
+ * Lint rules: typescript-eslint's strictest type-aware set, and the rules of React hooks.
+ */
+
 import js from "@eslint/js";
 import { defineConfig } from "eslint/config";
 import reactHooks from "eslint-plugin-react-hooks";

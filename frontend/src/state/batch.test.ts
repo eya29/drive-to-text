@@ -1,3 +1,5 @@
+/** The batch reducer: each file's latest result in selection order, and how a batch ends. */
+
 import { describe, expect, it } from "vitest";
 
 import { batchExport, done, driveFile, failed, update } from "../test/fixtures";

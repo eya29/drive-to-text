@@ -1,3 +1,5 @@
+/** The API client against a fake fetch: requests sent, answers read, every failure's message. */
+
 import { describe, expect, it, vi } from "vitest";
 
 import { eventStreamResponse, jsonResponse, sseEvent } from "../test/streams";

@@ -1,3 +1,5 @@
+/** The file selection reducer, the Select all box's state and the type filters. */
+
 import { describe, expect, it } from "vitest";
 
 import { driveFile } from "../test/fixtures";

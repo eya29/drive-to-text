@@ -1,3 +1,5 @@
+/** How sizes, durations and counts are written on the page. */
+
 import { describe, expect, it } from "vitest";
 
 import { formatBytes, formatCount, formatDuration } from "./format";

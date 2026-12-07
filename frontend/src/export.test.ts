@@ -1,3 +1,5 @@
+/** The name of the downloaded export file. */
+
 import { describe, expect, it } from "vitest";
 
 import { exportFileName } from "./export";
