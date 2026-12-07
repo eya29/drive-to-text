@@ -37,14 +37,15 @@ def load_image(content: bytes, *, max_pixels: int = MAX_IMAGE_PIXELS) -> Image.I
             raise ImageTooLargeError(max_megapixels)
         image.load()
         # Phones store photos sideways and record the rotation in EXIF; OCR needs them upright.
-        upright = ImageOps.exif_transpose(image)
+        # In place: otherwise Pillow returns a full copy, even when there is nothing to rotate.
+        ImageOps.exif_transpose(image, in_place=True)
     except Image.DecompressionBombError as error:
         # Pillow's own hard limit, which it checks inside Image.open, before ours runs.
         raise ImageTooLargeError(max_megapixels) from error
     except (OSError, SyntaxError, ValueError) as error:
         # Pillow reports damaged files with any of these, depending on the format and the damage.
         raise UnreadableImageError() from error
-    return to_ocr_mode(upright)
+    return to_ocr_mode(image)
 
 
 def to_ocr_mode(image: Image.Image) -> Image.Image:
