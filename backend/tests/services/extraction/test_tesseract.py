@@ -162,7 +162,7 @@ def test_reports_other_tesseract_errors_with_their_detail() -> None:
         TesseractOcrEngine(run=runner).recognise(_page(), [ENGLISH])
 
     assert raised.value.detail == "Error in pixReadMem: Unknown format"
-    assert "Save it again as PNG or JPEG" in str(raised.value)
+    assert "save it again" in str(raised.value)
 
 
 def test_missing_command_on_a_real_system_is_unavailable() -> None:
