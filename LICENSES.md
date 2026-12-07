@@ -38,7 +38,7 @@ pypdfium2 ships a compiled PDFium (BSD-3-Clause / Apache-2.0) together with the 
 | libyuv | BSD-3-Clause |
 | LLVM libc | Apache-2.0 with LLVM Exceptions |
 
-The wheel's `musl` and `android` licence folders (libgcc, libunwind and others) apply to other platforms' builds, not to the manylinux wheel used here. The `v8_xfa` folder (V8 and its libraries) applies only to PDFium builds with JavaScript and XFA forms enabled; this build has neither.
+The table covers the wheels this project uses: manylinux (the Docker image and CI) and Windows (checked on a development install). The wheel's `musl` and `android` licence folders (libgcc, libunwind and others) apply to other platforms' builds. The `v8_xfa` folder (V8 and its libraries) applies only to PDFium builds with JavaScript and XFA forms enabled; this build has neither.
 
 ## Runtime: transitive dependencies
 
