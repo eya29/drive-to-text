@@ -8,6 +8,9 @@ from functools import lru_cache
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.services.batch.runner import MAX_CONCURRENT_FILES, MAX_FILES_PER_BATCH
+from app.services.extraction.router import MAX_PDF_PAGES, MAX_SECONDS_PER_FILE
+
 BYTES_PER_MB = 1024 * 1024
 
 
@@ -21,6 +24,10 @@ class Settings(BaseSettings):
     drive_api_key: SecretStr = Field(min_length=1)
     drive_request_timeout_seconds: float = Field(default=30.0, gt=0)
     max_file_size_mb: int = Field(default=25, gt=0)
+    max_files_per_batch: int = Field(default=MAX_FILES_PER_BATCH, gt=0)
+    max_concurrent_files: int = Field(default=MAX_CONCURRENT_FILES, gt=0)
+    max_seconds_per_file: float = Field(default=MAX_SECONDS_PER_FILE, gt=0)
+    max_pdf_pages: int = Field(default=MAX_PDF_PAGES, gt=0)
 
     @property
     def max_file_size_bytes(self) -> int:
