@@ -11,6 +11,8 @@ describe("formatBytes", () => {
     [6_100_000, "6.1 MB"],
     [25_000_000, "25 MB"],
     [1_500_000_000, "1.5 GB"],
+    [999_800, "1.0 MB"], // rounds to 1000 KB: shown in the next unit
+    [9_960, "10 KB"], // rounds to 10.0: no decimal past 10
   ])("%i bytes → %s", (bytes, text) => {
     expect(formatBytes(bytes)).toBe(text);
   });

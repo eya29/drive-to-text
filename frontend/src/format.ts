@@ -8,16 +8,20 @@ const UNITS = ["KB", "MB", "GB"] as const;
 /** Sizes as people read them: 184 KB, 6.1 MB. Decimal units, as Google Drive shows them. */
 export function formatBytes(bytes: number): string {
   if (bytes < BYTES_PER_KB) return `${String(bytes)} B`;
-  let value = bytes;
-  let unit: (typeof UNITS)[number] = UNITS[0];
-  for (const next of UNITS) {
+  let value = bytes / BYTES_PER_KB;
+  let unitIndex = 0;
+  // Compared once rounded: 999.8 KB would otherwise print as "1000 KB".
+  while (Number(roundSize(value)) >= BYTES_PER_KB && unitIndex < UNITS.length - 1) {
     value /= BYTES_PER_KB;
-    unit = next;
-    if (value < BYTES_PER_KB) break;
+    unitIndex += 1;
   }
-  // One decimal only while it says something: 6.1 MB, but 184 KB rather than 184.3 KB.
-  const digits = value < 10 ? 1 : 0;
-  return `${value.toFixed(digits)} ${unit}`;
+  return `${roundSize(value)} ${UNITS[unitIndex] ?? UNITS[0]}`;
+}
+
+/** One decimal only while it says something: 6.1 MB, but 184 KB rather than 184.3 KB. */
+function roundSize(value: number): string {
+  const oneDecimal = value.toFixed(1);
+  return Number(oneDecimal) < 10 ? oneDecimal : value.toFixed(0);
 }
 
 /** Elapsed time as m:ss. */
