@@ -4,7 +4,9 @@ One instance of each service serves every request: the HTTP client pools its con
 and the batch runner's limit on files processed at once applies to the whole server.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, cast
 
 import httpx
@@ -18,11 +20,16 @@ from app.services.extraction.router import ExtractionRouter
 from app.services.extraction.tesseract import TesseractOcrEngine
 
 
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 @dataclass(frozen=True)
 class Services:
     drive: DriveClient
     ocr_readiness: OcrReadinessCheck
     batches: BatchRunner
+    clock: Callable[[], datetime] = utc_now  # dates the export; tests fix it
 
 
 def build_services(settings: Settings, http: httpx.AsyncClient) -> Services:

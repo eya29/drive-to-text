@@ -3,7 +3,7 @@
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -17,8 +17,12 @@ from app.services.extraction.ocr import OcrLanguage
 
 router = APIRouter(tags=["batches"])
 
-FILE_EVENT = "file"
-COMPLETE_EVENT = "complete"
+
+class BatchEvent(StrEnum):
+    FILE = "file"  # a file's status changed
+    COMPLETE = "complete"  # every file is done or failed: the export
+
+
 # Errors are JSON, not events. Given as a model, FastAPI would document them with the
 # route's own media type, text/event-stream.
 JSON_ERROR = {
@@ -51,7 +55,7 @@ async def start_batch(body: BatchRequest, services: ServicesDep) -> StartedBatch
     },
 )
 async def stream_batch(
-    batch: Annotated[StartedBatch, Depends(start_batch)],
+    batch: Annotated[StartedBatch, Depends(start_batch)], services: ServicesDep
 ) -> AsyncIterator[ServerSentEvent]:
     """Process the selected files, streaming server-sent events.
 
@@ -67,6 +71,6 @@ async def stream_batch(
     async with aclosing(batch.updates) as updates:
         async for update in updates:
             progress.record(update)
-            yield ServerSentEvent(event=FILE_EVENT, data=FileResult.from_update(update))
-    export = BatchExport.from_progress(progress, batch.languages, datetime.now(UTC))
-    yield ServerSentEvent(event=COMPLETE_EVENT, data=export)
+            yield ServerSentEvent(event=BatchEvent.FILE, data=FileResult.from_update(update))
+    export = BatchExport.from_progress(progress, batch.languages, services.clock())
+    yield ServerSentEvent(event=BatchEvent.COMPLETE, data=export)

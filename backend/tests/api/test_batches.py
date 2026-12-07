@@ -82,7 +82,7 @@ def test_a_done_event_carries_the_text_page_by_page(client: TestClient) -> None:
 
 
 def test_the_export_keeps_the_selection_order_and_counts_the_outcomes(
-    client: TestClient, source: FakeSource
+    client: TestClient, source: FakeSource, services: Services
 ) -> None:
     source.download_errors[_file_id(2)] = FileTooLargeError(1000, 5000)
 
@@ -93,7 +93,7 @@ def test_the_export_keeps_the_selection_order_and_counts_the_outcomes(
     assert [file["status"] for file in export["files"]] == ["done", "failed", "done"]
     assert (export["total"], export["done"], export["failed"]) == (3, 2, 1)
     assert export["files"][1]["error"] == str(FileTooLargeError(1000, 5000))
-    assert datetime.fromisoformat(export["generated_at"]).tzinfo is not None
+    assert datetime.fromisoformat(export["generated_at"]) == services.clock()
 
 
 def test_all_three_languages_are_used_when_none_are_given(

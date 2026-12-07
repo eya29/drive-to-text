@@ -1,5 +1,7 @@
 """An app whose services are fakes or mocked, so API tests need no network and no Tesseract."""
 
+from datetime import UTC, datetime
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -13,6 +15,7 @@ from app.services.extraction.tesseract import TesseractOcrEngine
 from tests.fakes import FakeExtractor, FakeRunner, FakeSource
 
 API_KEY = "test-api-key"
+EXPORT_TIME = datetime(2026, 12, 7, 10, 30, tzinfo=UTC)
 MAX_FILE_BYTES = 1000
 
 
@@ -58,6 +61,7 @@ def services(
         drive=DriveClient(http_client, API_KEY, sleep=_no_wait),
         ocr_readiness=OcrReadinessCheck(TesseractOcrEngine(run=tesseract)),
         batches=BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES),
+        clock=lambda: EXPORT_TIME,
     )
 
 
