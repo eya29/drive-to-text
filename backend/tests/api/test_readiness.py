@@ -42,9 +42,17 @@ def test_unavailable_when_tesseract_is_not_installed(
 def test_unavailable_when_tesseract_does_not_answer_in_time(
     client: TestClient, tesseract: FakeRunner
 ) -> None:
-    tesseract.error = subprocess.TimeoutExpired("tesseract", 60)
+    tesseract.error = subprocess.TimeoutExpired("tesseract", 10)
 
     response = client.get("/api/health/ready")
 
     assert response.status_code == 503
     assert response.json()["status"] == "unavailable"
+    assert "in time" in response.json()["detail"]
+
+
+def test_probing_often_starts_tesseract_once(client: TestClient, tesseract: FakeRunner) -> None:
+    for _ in range(3):
+        assert client.get("/api/health/ready").status_code == 200
+
+    assert len(tesseract.calls) == 1

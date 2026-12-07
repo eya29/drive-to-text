@@ -2,10 +2,10 @@
 
 /health is for Docker healthchecks and CI smoke tests: it never depends on anything else.
 /health/ready also checks that Tesseract runs and has every OCR language pack, so a broken
-install shows up before a user's files fail because of it.
+install shows up before a user's files fail because of it. The answer is cached for a while
+(see OcrReadinessCheck), so probing it often is cheap.
 """
 
-import asyncio
 from importlib.metadata import PackageNotFoundError, version
 from typing import Literal
 
@@ -13,8 +13,6 @@ from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
 
 from app.api.dependencies import ServicesDep
-from app.services.extraction.errors import OcrTimeoutError, OcrUnavailableError
-from app.services.extraction.ocr import OcrLanguage
 
 router = APIRouter(tags=["health"])
 
@@ -57,11 +55,8 @@ class ReadinessResponse(BaseModel):
     responses={503: {"model": ReadinessResponse, "description": "OCR can't run"}},
 )
 async def get_readiness(services: ServicesDep, response: Response) -> ReadinessResponse:
-    try:
-        # Runs `tesseract --list-langs`, a blocking call: kept off the event loop.
-        await asyncio.to_thread(services.ocr.check_languages, list(OcrLanguage))
-    # A hung Tesseract makes OCR as unusable as a missing one.
-    except (OcrUnavailableError, OcrTimeoutError) as error:
+    ocr = await services.ocr_readiness.check()
+    if not ocr.is_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        return ReadinessResponse(status="unavailable", detail=str(error))
+        return ReadinessResponse(status="unavailable", detail=ocr.problem)
     return ReadinessResponse(status="ready")

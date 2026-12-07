@@ -8,6 +8,7 @@ from app.api.dependencies import Services, get_services
 from app.main import create_app
 from app.services.batch.runner import BatchRunner
 from app.services.drive.client import DriveClient
+from app.services.extraction.readiness import OcrReadinessCheck
 from app.services.extraction.tesseract import TesseractOcrEngine
 from tests.fakes import FakeExtractor, FakeRunner, FakeSource
 
@@ -55,7 +56,7 @@ def services(
     # fakes, so batch tests choose each file's outcome.
     return Services(
         drive=DriveClient(http_client, API_KEY, sleep=_no_wait),
-        ocr=TesseractOcrEngine(run=tesseract),
+        ocr_readiness=OcrReadinessCheck(TesseractOcrEngine(run=tesseract)),
         batches=BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES),
     )
 

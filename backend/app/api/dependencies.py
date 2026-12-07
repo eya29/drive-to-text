@@ -13,6 +13,7 @@ from fastapi import Depends, Request
 from app.config import Settings
 from app.services.batch.runner import BatchRunner
 from app.services.drive.client import DriveClient
+from app.services.extraction.readiness import CHECK_TIMEOUT_SECONDS, OcrReadinessCheck
 from app.services.extraction.router import ExtractionRouter
 from app.services.extraction.tesseract import TesseractOcrEngine
 
@@ -20,7 +21,7 @@ from app.services.extraction.tesseract import TesseractOcrEngine
 @dataclass(frozen=True)
 class Services:
     drive: DriveClient
-    ocr: TesseractOcrEngine
+    ocr_readiness: OcrReadinessCheck
     batches: BatchRunner
 
 
@@ -42,7 +43,10 @@ def build_services(settings: Settings, http: httpx.AsyncClient) -> Services:
         max_concurrent_files=settings.max_concurrent_files,
         max_files=settings.max_files_per_batch,
     )
-    return Services(drive=drive, ocr=ocr, batches=batches)
+    # Its own engine, with a short timeout: a check must not hold a worker thread for as
+    # long as reading an image may.
+    readiness = OcrReadinessCheck(TesseractOcrEngine(timeout_seconds=CHECK_TIMEOUT_SECONDS))
+    return Services(drive=drive, ocr_readiness=readiness, batches=batches)
 
 
 def get_services(request: Request) -> Services:
