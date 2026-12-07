@@ -2,7 +2,7 @@
 
 This project is released under the [MIT licence](LICENSE). This file lists every dependency shipped with the application, its licence, and whether it can be used in a **closed-source commercial product**.
 
-Versions are the ones pinned in `backend/uv.lock`. The licence of each package was read from its installed metadata, then checked by hand. To list them again:
+Versions are the ones pinned in `backend/uv.lock` and `frontend/package-lock.json`. The licence of each package was read from its installed metadata, then checked by hand. To list the backend's again:
 
 ```bash
 cd backend
@@ -62,6 +62,22 @@ Two copyleft libraries appear in Pillow's SBOM (`pillow-*.dist-info/sboms/`) but
 - **libimagequant** (GPL-3.0) is not compiled in; `PIL.features.check("libimagequant")` returns `False`.
 - **FriBiDi** (LGPL-2.1) is not bundled. Pillow loads a copy already installed on the system, at run time, only to draw right-to-left text. The app never draws text; only the tests do, to build Arabic test images.
 
+## Runtime: frontend (shipped in the built page)
+
+These are bundled into the files the browser downloads. To list them again: `cd frontend && npm ls --omit=dev --all`.
+
+| Dependency | Version | Licence | Commercial use | Note |
+|---|---|---|---|---|
+| react | 19.3.1 | MIT | Yes | User interface |
+| react-dom | 19.3.1 | MIT | Yes | Renders the interface in the browser |
+| scheduler | 0.28.0 | MIT | Yes | Used by react-dom |
+| @fontsource/inter | 5.3.1 | OFL-1.1 | Yes | Body text font. Served with the app, so no request goes to a font service |
+| @fontsource/space-grotesk | 5.3.1 | OFL-1.1 | Yes | Heading font |
+| @fontsource/jetbrains-mono | 5.3.1 | OFL-1.1 | Yes | Labels and file types |
+| @fontsource/noto-naskh-arabic | 5.3.1 | OFL-1.1 | Yes | Arabic text in the results |
+
+The SIL Open Font License allows bundling the fonts in a commercial product, closed-source included. The fonts may not be sold on their own, and their licence text must travel with them: it is in each package's `LICENSE` file.
+
 ## Runtime: system programs
 
 Installed with the operating system's package manager, not through `uv.lock`. The app runs Tesseract as a separate program and exchanges data through pipes; it does not link to it.
@@ -107,6 +123,16 @@ Used for linting, type checking and tests. They are never part of the running ap
 | respx | BSD-3-Clause | Mocks httpx requests in the Drive client tests |
 | pypdf | BSD-3-Clause | Builds password-protected PDFs in the extraction tests |
 | pre-commit | MIT | Installed separately, not through `uv.lock` |
+| vite, @vitejs/plugin-react | MIT | Development server and production build |
+| typescript | Apache-2.0 | Type checking |
+| vitest, jsdom | MIT | Frontend tests, in a simulated browser page |
+| @testing-library/react, @testing-library/user-event, @testing-library/jest-dom | MIT | Drive the interface in tests as a user would |
+| eslint, @eslint/js, typescript-eslint, eslint-plugin-react-hooks, globals | MIT | Frontend linting |
+| prettier | MIT | Frontend formatting |
+| lightningcss (through vite) | MPL-2.0 | Processes the CSS during the build. Not shipped: only its output is, and MPL-2.0 does not extend to that output |
+| caniuse-lite (through the build tools) | CC-BY-4.0 | Browser support data read during the build. Not shipped |
+
+The frontend's development tools pull in about 230 packages in all. Apart from the two above, every one is MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause or BlueOak-1.0.0.
 
 ## Considered and rejected
 
