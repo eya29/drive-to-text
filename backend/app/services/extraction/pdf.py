@@ -52,7 +52,10 @@ def _read_page(document: pdfium.PdfDocument, index: int) -> PdfPageText:
         try:
             text_page = page.get_textpage()
             try:
-                raw_text = text_page.get_text_bounded()
+                # get_text_range returns every character of the text layer. get_text_bounded
+                # would drop text placed outside the page box, and a page left with no text
+                # would then be mistaken for a scan.
+                raw_text = text_page.get_text_range()
             finally:
                 text_page.close()
         finally:

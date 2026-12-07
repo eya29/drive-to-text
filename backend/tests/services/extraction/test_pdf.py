@@ -25,6 +25,17 @@ def test_keeps_page_order_and_numbers() -> None:
     ]
 
 
+def test_keeps_text_placed_outside_the_page_box() -> None:
+    # The text starts above the 792-point page height, outside the visible area.
+    pdf = make_pdf(["Outside the box"])
+    moved = pdf.replace(b"72 720 Td", b"72 900 Td")
+    assert moved != pdf
+
+    pages = extract_text_layer(moved)
+
+    assert pages[0].text == "Outside the box"
+
+
 def test_page_without_text_layer_gives_empty_text() -> None:
     pages = extract_text_layer(make_pdf(["Typed page", None]))
 
