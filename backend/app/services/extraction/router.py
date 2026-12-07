@@ -1,4 +1,4 @@
-"""Decide how to read a file, then read it: the PDF text layer, or OCR.
+"""Decide how to read a file, then read it: the PDF text layer, OCR, or both page by page.
 
 The decision comes from the file's content (its first bytes), never from its name or the
 type Drive reports: a renamed file can't reach the wrong extractor.
@@ -10,8 +10,16 @@ from app.services.extraction.errors import UnsupportedFileError
 from app.services.extraction.images import MAX_IMAGE_PIXELS, load_image
 from app.services.extraction.models import ExtractionMethod, ExtractionResult, PageText
 from app.services.extraction.ocr import OcrEngine, OcrLanguage
-from app.services.extraction.pdf import extract_text_layer
+from app.services.extraction.pdf import extract_text_layer, render_page
 from app.services.extraction.sniff import FileKind, detect_file_kind
+
+# A page with fewer visible characters than this has no real text layer: a scan, perhaps
+# with a page number or a stamp added as text. It goes to OCR.
+SCANNED_PAGE_MIN_CHARS = 20
+# Tesseract reads best at about 300 dpi; lower loses small print, higher only costs time.
+OCR_DPI = 300
+# OCR takes about a second per page: a long scanned PDF must not hold a worker for minutes.
+MAX_OCR_PAGES = 30
 
 NO_TEXT_WARNING = (
     "No text was found in this file. If it does contain text, check that the scan is sharp "
@@ -25,8 +33,21 @@ class ExtractionRouter:
     Blocking and CPU-bound: call `extract` from a worker thread, not from the event loop.
     """
 
-    def __init__(self, ocr: OcrEngine, *, max_image_pixels: int = MAX_IMAGE_PIXELS) -> None:
+    def __init__(
+        self,
+        ocr: OcrEngine,
+        *,
+        ocr_dpi: int = OCR_DPI,
+        scanned_page_min_chars: int = SCANNED_PAGE_MIN_CHARS,
+        max_ocr_pages: int = MAX_OCR_PAGES,
+        max_image_pixels: int = MAX_IMAGE_PIXELS,
+    ) -> None:
+        if max_ocr_pages < 1:
+            raise ValueError("max_ocr_pages must be at least 1")
         self._ocr = ocr
+        self._ocr_dpi = ocr_dpi
+        self._scanned_page_min_chars = scanned_page_min_chars
+        self._max_ocr_pages = max_ocr_pages
         self._max_image_pixels = max_image_pixels
 
     def extract(self, content: bytes, languages: Sequence[OcrLanguage]) -> ExtractionResult:
@@ -41,19 +62,50 @@ class ExtractionRouter:
         kind = detect_file_kind(content)
         match kind:
             case FileKind.PDF:
-                pages = self._read_pdf(content)
+                pages, warnings = self._read_pdf(content, languages)
             case FileKind.PNG | FileKind.JPEG:
-                pages = self._read_image(content, languages)
+                pages, warnings = self._read_image(content, languages), []
             case None:
                 raise UnsupportedFileError()
-        warnings = () if any(page.text for page in pages) else (NO_TEXT_WARNING,)
-        return ExtractionResult(kind=kind, pages=tuple(pages), warnings=warnings)
+        if not any(page.text for page in pages):
+            warnings.append(NO_TEXT_WARNING)
+        return ExtractionResult(kind=kind, pages=tuple(pages), warnings=tuple(warnings))
 
-    def _read_pdf(self, content: bytes) -> list[PageText]:
-        return [
-            PageText(index=page.index, method=ExtractionMethod.PDF_PARSER, text=page.text)
-            for page in extract_text_layer(content)
-        ]
+    def _read_pdf(
+        self, content: bytes, languages: Sequence[OcrLanguage]
+    ) -> tuple[list[PageText], list[str]]:
+        """Read each page from its text layer, or with OCR when it has none (a scanned page)."""
+        pages: list[PageText] = []
+        skipped: list[int] = []
+        ocr_pages = 0
+        for page in extract_text_layer(content):
+            if self._has_text_layer(page.text):
+                pages.append(
+                    PageText(index=page.index, method=ExtractionMethod.PDF_PARSER, text=page.text)
+                )
+            elif ocr_pages < self._max_ocr_pages:
+                ocr_pages += 1
+                text = self._ocr_page(content, page.index, languages)
+                pages.append(PageText(index=page.index, method=ExtractionMethod.OCR, text=text))
+            else:
+                skipped.append(page.index)
+        warnings = [self._skipped_pages_warning(skipped)] if skipped else []
+        return pages, warnings
+
+    def _has_text_layer(self, text: str) -> bool:
+        visible_chars = sum(not char.isspace() for char in text)
+        return visible_chars >= self._scanned_page_min_chars
+
+    def _ocr_page(self, content: bytes, index: int, languages: Sequence[OcrLanguage]) -> str:
+        image = render_page(content, index, dpi=self._ocr_dpi, max_pixels=self._max_image_pixels)
+        return self._ocr.recognise(image, languages)
+
+    def _skipped_pages_warning(self, skipped: Sequence[int]) -> str:
+        first_page = skipped[0] + 1
+        return (
+            f"Only the first {self._max_ocr_pages} scanned pages were read: {len(skipped)} more, "
+            f"from page {first_page}, were skipped. Split the PDF into smaller files to read them."
+        )
 
     def _read_image(self, content: bytes, languages: Sequence[OcrLanguage]) -> list[PageText]:
         image = load_image(content, max_pixels=self._max_image_pixels)

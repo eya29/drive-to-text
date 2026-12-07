@@ -55,15 +55,17 @@ def _png(size: tuple[int, int] = (40, 20)) -> bytes:
 def test_native_pdf_is_read_from_its_text_layer_without_ocr(
     router: ExtractionRouter, ocr: FakeOcrEngine
 ) -> None:
-    result = router.extract(make_pdf(["Invoice 2026-001", "Total due"]), LANGUAGES)
+    first, second = "Invoice 2026-001 for Acme", "Total amount due: 1250.00 EUR"
+
+    result = router.extract(make_pdf([first, second]), LANGUAGES)
 
     assert result.kind is FileKind.PDF
     assert result.method is ExtractionMethod.PDF_PARSER
     assert result.pages == (
-        PageText(index=0, method=ExtractionMethod.PDF_PARSER, text="Invoice 2026-001"),
-        PageText(index=1, method=ExtractionMethod.PDF_PARSER, text="Total due"),
+        PageText(index=0, method=ExtractionMethod.PDF_PARSER, text=first),
+        PageText(index=1, method=ExtractionMethod.PDF_PARSER, text=second),
     )
-    assert result.text == "Invoice 2026-001\n\nTotal due"
+    assert result.text == f"{first}\n\n{second}"
     assert result.warnings == ()
     assert ocr.calls == []
 
@@ -157,6 +159,104 @@ def test_image_pixel_limit_is_configurable(ocr: FakeOcrEngine) -> None:
 def test_requires_at_least_one_language(router: ExtractionRouter) -> None:
     with pytest.raises(ValueError, match="at least one OCR language"):
         router.extract(_png(), [])
+
+
+# --- scanned PDF pages ------------------------------------------------------------
+
+
+def _scan() -> Image.Image:
+    return Image.new("L", (60, 80), "white")
+
+
+def test_scanned_pdf_goes_to_ocr_page_by_page(ocr: FakeOcrEngine) -> None:
+    router = ExtractionRouter(ocr, ocr_dpi=72)
+
+    result = router.extract(make_pdf([_scan(), _scan()]), LANGUAGES)
+
+    assert result.method is ExtractionMethod.OCR
+    assert [(page.index, page.method) for page in result.pages] == [
+        (0, ExtractionMethod.OCR),
+        (1, ExtractionMethod.OCR),
+    ]
+    # Each page is rendered at the OCR resolution: US Letter at 72 dpi is 612 x 792 pixels.
+    assert [(image.size, languages) for image, languages in ocr.calls] == [
+        ((612, 792), LANGUAGES),
+        ((612, 792), LANGUAGES),
+    ]
+
+
+def test_mixed_pdf_sends_only_its_scanned_pages_to_ocr(
+    router: ExtractionRouter, ocr: FakeOcrEngine
+) -> None:
+    pdf = make_pdf(["Typed cover page of the report", _scan(), "Typed closing page of the report"])
+
+    result = router.extract(pdf, LANGUAGES)
+
+    assert result.method is ExtractionMethod.PDF_PARSER_AND_OCR
+    assert result.pages == (
+        PageText(0, ExtractionMethod.PDF_PARSER, "Typed cover page of the report"),
+        PageText(1, ExtractionMethod.OCR, "recognised text"),
+        PageText(2, ExtractionMethod.PDF_PARSER, "Typed closing page of the report"),
+    )
+    assert len(ocr.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("page_text", "method"),
+    [
+        pytest.param("Page 2", ExtractionMethod.OCR, id="page-number-only"),
+        pytest.param("a" * 19, ExtractionMethod.OCR, id="19-chars"),
+        pytest.param("a" * 20, ExtractionMethod.PDF_PARSER, id="20-chars"),
+        pytest.param("a b c d e f g h i j k l m n o p q r s", ExtractionMethod.OCR, id="spaces"),
+    ],
+)
+def test_page_needs_enough_visible_text_to_skip_ocr(
+    router: ExtractionRouter, page_text: str, method: ExtractionMethod
+) -> None:
+    result = router.extract(make_pdf([page_text]), LANGUAGES)
+
+    assert result.pages[0].method is method
+
+
+def test_long_scanned_pdf_stops_ocr_at_the_page_cap_and_says_so(ocr: FakeOcrEngine) -> None:
+    router = ExtractionRouter(ocr, max_ocr_pages=2)
+    pdf = make_pdf([_scan(), _scan(), "A typed page after the cap is still read", _scan(), _scan()])
+
+    result = router.extract(pdf, LANGUAGES)
+
+    assert len(ocr.calls) == 2
+    assert [(page.index, page.method) for page in result.pages] == [
+        (0, ExtractionMethod.OCR),
+        (1, ExtractionMethod.OCR),
+        (2, ExtractionMethod.PDF_PARSER),
+    ]
+    assert result.warnings == (
+        "Only the first 2 scanned pages were read: 2 more, from page 4, were skipped. "
+        "Split the PDF into smaller files to read them.",
+    )
+
+
+def test_scanned_page_is_rendered_within_the_pixel_limit(ocr: FakeOcrEngine) -> None:
+    router = ExtractionRouter(ocr, max_image_pixels=10_000)
+
+    router.extract(make_pdf([_scan()]), LANGUAGES)
+
+    [(image, _)] = ocr.calls
+    assert image.width * image.height <= 10_000
+
+
+def test_ocr_error_on_a_scanned_page_reaches_the_caller(ocr: FakeOcrEngine) -> None:
+    ocr.error = OcrTimeoutError(60)
+
+    with pytest.raises(OcrTimeoutError):
+        ExtractionRouter(ocr).extract(
+            make_pdf(["Typed first page of the file", _scan()]), LANGUAGES
+        )
+
+
+def test_page_cap_must_allow_at_least_one_page(ocr: FakeOcrEngine) -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        ExtractionRouter(ocr, max_ocr_pages=0)
 
 
 # --- the result ---------------------------------------------------------------------
