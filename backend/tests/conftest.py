@@ -1,3 +1,5 @@
+"""Fixtures shared by every test: async tests run on asyncio only."""
+
 import pytest
 
 

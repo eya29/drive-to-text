@@ -1,3 +1,5 @@
+"""Cleaning extracted text: line endings, hyphens, control characters and bullets."""
+
 import pytest
 
 from app.services.extraction.text import normalise_text

@@ -1,3 +1,5 @@
+"""DriveClient.list_folder: which files are kept, pagination, and what the query asks Google for."""
+
 import httpx
 import pytest
 import respx

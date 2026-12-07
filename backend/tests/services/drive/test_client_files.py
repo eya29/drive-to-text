@@ -1,3 +1,5 @@
+"""DriveClient.get_file and download: metadata, refusals and the size limit."""
+
 import httpx
 import pytest
 import respx

@@ -1,3 +1,5 @@
+"""Drive client fixtures: a real httpx client mocked by respx, and a sleep that only records."""
+
 from collections.abc import AsyncIterator
 
 import httpx

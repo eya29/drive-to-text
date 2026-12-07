@@ -1,3 +1,5 @@
+"""Parsing a Drive folder link: accepted forms, the resource key, messages for bad links."""
+
 import pytest
 
 from app.services.drive.errors import InvalidDriveUrlError

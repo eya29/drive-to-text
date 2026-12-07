@@ -1,3 +1,5 @@
+"""Settings read from the environment: defaults, the hidden API key, and the limits' bounds."""
+
 import pytest
 from pydantic import ValidationError
 
