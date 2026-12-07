@@ -26,6 +26,9 @@ const defaultApi = createApiClient();
 
 type BatchView = "progress" | "results";
 
+export const LEAVE_RUNNING_BATCH_MESSAGE =
+  "A batch is still running. Leave anyway? It will stop, and the text read so far will be lost.";
+
 export function App({ api = defaultApi }: { api?: ApiClient }) {
   const readiness = useReadiness(api);
   const [url, setUrl] = useState("");
@@ -76,6 +79,13 @@ export function App({ api = defaultApi }: { api?: ApiClient }) {
     setLoading(false);
     setChosenView(null);
     setSelectedId(null);
+  }
+
+  function goHome() {
+    // The logo stays clickable while a batch runs, unlike "New folder": leaving would stop
+    // the batch and lose what it has read, so it asks first.
+    if (batch?.phase === "running" && !window.confirm(LEAVE_RUNNING_BATCH_MESSAGE)) return;
+    backToStart();
   }
 
   let screen;
@@ -129,7 +139,7 @@ export function App({ api = defaultApi }: { api?: ApiClient }) {
 
   return (
     <div className="app">
-      <Header readiness={readiness} onHome={backToStart} />
+      <Header readiness={readiness} onHome={goHome} />
       {screen}
     </div>
   );

@@ -4,7 +4,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { App } from "./App";
+import { App, LEAVE_RUNNING_BATCH_MESSAGE } from "./App";
 import { ApiError, type ApiClient } from "./api/client";
 import type { BatchExport, DriveFile, FileResult, FolderListing, OcrLanguage } from "./api/types";
 import { NO_FILE_MESSAGE, NO_LANGUAGE_MESSAGE } from "./components/FilesScreen";
@@ -252,6 +252,38 @@ describe("the batch", () => {
     expect(screen.getByText("Invoice 42")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /download json/i })).toBeDisabled();
     expect(screen.getByText(new RegExp(NO_EXPORT_HINT))).toBeInTheDocument();
+  });
+
+  it("keeps a running batch when the user cancels leaving through the logo", async () => {
+    const { api, user } = await startBatch();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    await user.click(screen.getByRole("button", { name: /drive-to-text/i }));
+
+    expect(confirm).toHaveBeenCalledWith(LEAVE_RUNNING_BATCH_MESSAGE);
+    expect(api.batches[0]?.signal?.aborted).toBe(false);
+    expect(statusRow(INVOICE.name).getByText("Pending")).toBeInTheDocument();
+  });
+
+  it("stops a running batch and goes home when the user confirms leaving", async () => {
+    const { api, user } = await startBatch();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    await user.click(screen.getByRole("button", { name: /drive-to-text/i }));
+
+    expect(api.batches[0]?.signal?.aborted).toBe(true);
+    expect(screen.getByLabelText("Folder link")).toBeInTheDocument();
+  });
+
+  it("goes home from finished results without asking", async () => {
+    const { api, user } = await startBatch();
+    await api.complete([done(INVOICE.id, "Invoice 42"), done(SCAN.id, "Scan")]);
+    const confirm = vi.spyOn(window, "confirm");
+
+    await user.click(screen.getByRole("button", { name: /drive-to-text/i }));
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Folder link")).toBeInTheDocument();
   });
 });
 
