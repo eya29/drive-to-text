@@ -26,6 +26,9 @@ SCAN_OVERLAY_MAX_CHARS = 200
 OCR_DPI = 300
 # OCR takes about a second per page: a long scanned PDF must not hold a worker for minutes.
 MAX_OCR_PAGES = 30
+# Reading a text layer takes milliseconds per page, but a PDF with tens of thousands of pages
+# would still hold a worker and fill the results with text no one reads in this app.
+MAX_PDF_PAGES = 500
 
 NO_TEXT_WARNING = (
     "No text was found in this file. If it does contain text, check that the scan is sharp "
@@ -46,14 +49,18 @@ class ExtractionRouter:
         ocr_dpi: int = OCR_DPI,
         scanned_page_min_chars: int = SCANNED_PAGE_MIN_CHARS,
         max_ocr_pages: int = MAX_OCR_PAGES,
+        max_pdf_pages: int = MAX_PDF_PAGES,
         max_image_pixels: int = MAX_IMAGE_PIXELS,
     ) -> None:
         if max_ocr_pages < 1:
             raise ValueError("max_ocr_pages must be at least 1")
+        if max_pdf_pages < 1:
+            raise ValueError("max_pdf_pages must be at least 1")
         self._ocr = ocr
         self._ocr_dpi = ocr_dpi
         self._scanned_page_min_chars = scanned_page_min_chars
         self._max_ocr_pages = max_ocr_pages
+        self._max_pdf_pages = max_pdf_pages
         self._max_image_pixels = max_image_pixels
 
     def extract(self, content: bytes, languages: Sequence[OcrLanguage]) -> ExtractionResult:
@@ -82,10 +89,13 @@ class ExtractionRouter:
     ) -> tuple[list[PageText], list[str]]:
         """Read each page from its text layer, or with OCR when it has none (a scanned page)."""
         pages: list[PageText] = []
+        warnings: list[str] = []
         skipped: list[int] = []
         ocr_pages = 0
         with PdfReader(content) as pdf:
-            for index in range(pdf.page_count):
+            if pdf.page_count > self._max_pdf_pages:
+                warnings.append(self._page_cap_warning(pdf.page_count))
+            for index in range(min(pdf.page_count, self._max_pdf_pages)):
                 text = pdf.page_text(index)
                 if not self._needs_ocr(pdf, index, text):
                     pages.append(
@@ -97,7 +107,8 @@ class ExtractionRouter:
                     pages.append(PageText(index=index, method=ExtractionMethod.OCR, text=text))
                 else:
                     skipped.append(index)
-        warnings = [self._skipped_pages_warning(skipped)] if skipped else []
+        if skipped:
+            warnings.append(self._skipped_pages_warning(skipped))
         return pages, warnings
 
     def _needs_ocr(self, pdf: PdfReader, index: int, text: str) -> bool:
@@ -114,6 +125,12 @@ class ExtractionRouter:
     def _ocr_page(self, pdf: PdfReader, index: int, languages: Sequence[OcrLanguage]) -> str:
         image = pdf.render_page(index, dpi=self._ocr_dpi, max_pixels=self._max_image_pixels)
         return self._ocr.recognise(image, languages)
+
+    def _page_cap_warning(self, page_count: int) -> str:
+        return (
+            f"This PDF has {page_count} pages: only the first {self._max_pdf_pages} were read. "
+            "Split the PDF into smaller files to read the rest."
+        )
 
     def _skipped_pages_warning(self, skipped: Sequence[int]) -> str:
         first_page = skipped[0] + 1
