@@ -138,10 +138,25 @@ def test_a_request_that_is_not_json_gets_a_message(client: TestClient) -> None:
         pytest.param(0.4, 1, id="part-of-a-second-waits-one"),
         pytest.param(2.5, 3, id="rounded-up"),
         pytest.param(7.0, 7, id="whole-seconds-kept"),
+        pytest.param(10_000.0, 3600, id="capped-at-an-hour"),
+        pytest.param(float("inf"), 3600, id="too-many-digits-to-parse"),
     ],
 )
 def test_retry_after_is_never_shorter_than_googles_wait(seconds: float, header: int) -> None:
     assert retry_after_header(seconds) == header
+
+
+def test_a_retry_after_too_long_to_parse_still_gets_a_429(
+    respx_mock: respx.MockRouter, client: TestClient
+) -> None:
+    respx_mock.get(FOLDER_URL).mock(
+        return_value=_google_error(429, "rateLimitExceeded", headers={"Retry-After": "9" * 400})
+    )
+
+    response = client.post("/api/folders", json={"url": FOLDER_LINK})
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "3600"
 
 
 def test_a_rate_limit_with_no_wait_still_asks_for_one_second(

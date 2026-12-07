@@ -52,6 +52,9 @@ INVALID_REQUEST_MESSAGE = (
 )
 # Retry-After is whole seconds. 0 would tell the browser to retry at once, into the same limit.
 MIN_RETRY_AFTER_SECONDS = 1
+# Google asks for seconds or minutes. A larger value is junk, and a huge one is infinite once
+# parsed as a float, which math.ceil can't round.
+MAX_RETRY_AFTER_SECONDS = 3600
 # Where FastAPI says the request body is, before the field's own path.
 BODY_LOCATION = "body"
 # Pydantic's error type for a body that is not JSON at all. Its location is a character
@@ -78,7 +81,8 @@ async def _error_response(_request: Request, error: Exception) -> JSONResponse:
 
 def retry_after_header(seconds: float) -> int:
     """Whole seconds to wait, rounded up: waiting a little longer is safe, shorter is not."""
-    return max(math.ceil(seconds), MIN_RETRY_AFTER_SECONDS)
+    capped = min(seconds, MAX_RETRY_AFTER_SECONDS)
+    return max(math.ceil(capped), MIN_RETRY_AFTER_SECONDS)
 
 
 async def _invalid_request_response(_request: Request, error: Exception) -> JSONResponse:
