@@ -1,0 +1,11 @@
+# Every text file is checked out with LF line endings, on Windows too, so the formatters
+# (ruff, prettier) see the same files on every machine as they do in CI.
+* text=auto eol=lf
+
+# Binary files are never converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
