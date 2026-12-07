@@ -5,7 +5,10 @@ import type { ExtractionMethod, MimeType, OcrLanguage } from "./api/types";
 const BYTES_PER_KB = 1000;
 const UNITS = ["KB", "MB", "GB"] as const;
 
-/** Sizes as people read them: 184 KB, 6.1 MB. Decimal units, as Google Drive shows them. */
+/**
+ * Sizes as people read them: 184 KB, 6.1 MB. Decimal units, the ones the API's size limit and
+ * its "file too large" message use, so a size reads the same on the page and in an error.
+ */
 export function formatBytes(bytes: number): string {
   if (bytes < BYTES_PER_KB) return `${String(bytes)} B`;
   let value = bytes / BYTES_PER_KB;

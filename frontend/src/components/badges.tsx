@@ -19,11 +19,11 @@ export function FileTypeIcon({ mimeType }: { mimeType: MimeType }) {
   );
 }
 
-export function StatusPill({ status, label }: { status: FileStatus; label?: string }) {
+export function StatusPill({ status }: { status: FileStatus }) {
   return (
     <span className={`pill pill--${status}`}>
       <span className="dot" />
-      {label ?? STATUS_LABELS[status]}
+      {STATUS_LABELS[status]}
     </span>
   );
 }
