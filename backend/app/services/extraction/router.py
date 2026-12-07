@@ -10,7 +10,7 @@ from app.services.extraction.errors import UnsupportedFileError
 from app.services.extraction.images import MAX_IMAGE_PIXELS, load_image
 from app.services.extraction.models import ExtractionMethod, ExtractionResult, PageText
 from app.services.extraction.ocr import OcrEngine, OcrLanguage
-from app.services.extraction.pdf import PdfPageText, extract_text_layer, render_page
+from app.services.extraction.pdf import PdfReader
 from app.services.extraction.sniff import FileKind, detect_file_kind
 
 # A page with fewer visible characters than this has no real text layer: a scan, perhaps
@@ -84,35 +84,35 @@ class ExtractionRouter:
         pages: list[PageText] = []
         skipped: list[int] = []
         ocr_pages = 0
-        for page in extract_text_layer(content, measure_coverage=self._may_be_watermarked_scan):
-            if not self._needs_ocr(page):
-                pages.append(
-                    PageText(index=page.index, method=ExtractionMethod.PDF_PARSER, text=page.text)
-                )
-            elif ocr_pages < self._max_ocr_pages:
-                ocr_pages += 1
-                text = self._ocr_page(content, page.index, languages)
-                pages.append(PageText(index=page.index, method=ExtractionMethod.OCR, text=text))
-            else:
-                skipped.append(page.index)
+        with PdfReader(content) as pdf:
+            for index in range(pdf.page_count):
+                text = pdf.page_text(index)
+                if not self._needs_ocr(pdf, index, text):
+                    pages.append(
+                        PageText(index=index, method=ExtractionMethod.PDF_PARSER, text=text)
+                    )
+                elif ocr_pages < self._max_ocr_pages:
+                    ocr_pages += 1
+                    text = self._ocr_page(pdf, index, languages)
+                    pages.append(PageText(index=index, method=ExtractionMethod.OCR, text=text))
+                else:
+                    skipped.append(index)
         warnings = [self._skipped_pages_warning(skipped)] if skipped else []
         return pages, warnings
 
-    def _needs_ocr(self, page: PdfPageText) -> bool:
+    def _needs_ocr(self, pdf: PdfReader, index: int, text: str) -> bool:
         """True for a page with no real text layer: a scanned or blank page."""
-        if _visible_chars(page.text) < self._scanned_page_min_chars:
+        visible_chars = _visible_chars(text)
+        if visible_chars < self._scanned_page_min_chars:
             return True
-        coverage = page.image_coverage
-        return self._may_be_watermarked_scan(page.text) and (
-            coverage is not None and coverage >= SCAN_IMAGE_MIN_COVERAGE
-        )
+        if visible_chars >= SCAN_OVERLAY_MAX_CHARS:
+            return False
+        # Short text: maybe a scan with a line added on top. Only then is the coverage worth
+        # measuring, as it is slow on drawings made of many shapes.
+        return pdf.image_coverage(index) >= SCAN_IMAGE_MIN_COVERAGE
 
-    def _may_be_watermarked_scan(self, text: str) -> bool:
-        """True when the page's text is too short to rule out a scan with a line added on top."""
-        return self._scanned_page_min_chars <= _visible_chars(text) < SCAN_OVERLAY_MAX_CHARS
-
-    def _ocr_page(self, content: bytes, index: int, languages: Sequence[OcrLanguage]) -> str:
-        image = render_page(content, index, dpi=self._ocr_dpi, max_pixels=self._max_image_pixels)
+    def _ocr_page(self, pdf: PdfReader, index: int, languages: Sequence[OcrLanguage]) -> str:
+        image = pdf.render_page(index, dpi=self._ocr_dpi, max_pixels=self._max_image_pixels)
         return self._ocr.recognise(image, languages)
 
     def _skipped_pages_warning(self, skipped: Sequence[int]) -> str:

@@ -6,26 +6,38 @@ from PIL import Image
 from pypdf import PdfWriter
 
 from app.services.extraction.errors import CorruptPdfError, EncryptedPdfError
-from app.services.extraction.pdf import PdfPageText, extract_text_layer, render_page
+from app.services.extraction.pdf import PDFIUM_LOCK, PdfReader
 from tests.pdf_factory import ImagePage, PdfPage, make_pdf
 
 BLACK, WHITE = 0, 255
+OCR_DPI = 300
+NO_PIXEL_LIMIT = 10**9
+
+
+def _texts(content: bytes) -> list[str]:
+    """The text layer of every page, in page order."""
+    with PdfReader(content) as pdf:
+        return [pdf.page_text(index) for index in range(pdf.page_count)]
+
+
+def _render(
+    content: bytes, index: int, *, dpi: int = OCR_DPI, max_pixels: int = NO_PIXEL_LIMIT
+) -> Image.Image:
+    with PdfReader(content) as pdf:
+        return pdf.render_page(index, dpi=dpi, max_pixels=max_pixels)
 
 
 def test_reads_text_of_a_single_page() -> None:
-    pages = extract_text_layer(make_pdf(["Invoice 2026-001"]))
-
-    assert pages == [PdfPageText(index=0, text="Invoice 2026-001", image_coverage=0.0)]
+    assert _texts(make_pdf(["Invoice 2026-001"])) == ["Invoice 2026-001"]
 
 
-def test_keeps_page_order_and_numbers() -> None:
-    pages = extract_text_layer(make_pdf(["First page", "Second page", "Third page"]))
+def test_counts_pages_and_keeps_their_order() -> None:
+    pdf = make_pdf(["First page", "Second page", "Third page"])
 
-    assert [(page.index, page.text) for page in pages] == [
-        (0, "First page"),
-        (1, "Second page"),
-        (2, "Third page"),
-    ]
+    with PdfReader(pdf) as reader:
+        assert reader.page_count == 3
+        assert reader.page_text(2) == "Third page"
+        assert reader.page_text(0) == "First page"
 
 
 def test_keeps_text_placed_outside_the_page_box() -> None:
@@ -34,21 +46,17 @@ def test_keeps_text_placed_outside_the_page_box() -> None:
     moved = pdf.replace(b"72 720 Td", b"72 900 Td")
     assert moved != pdf
 
-    pages = extract_text_layer(moved)
-
-    assert pages[0].text == "Outside the box"
+    assert _texts(moved) == ["Outside the box"]
 
 
 def test_page_without_text_layer_gives_empty_text() -> None:
-    pages = extract_text_layer(make_pdf(["Typed page", None]))
-
-    assert pages[1] == PdfPageText(index=1, text="", image_coverage=0.0)
+    assert _texts(make_pdf(["Typed page", None])) == ["Typed page", ""]
 
 
 def test_keeps_line_breaks_and_accents() -> None:
-    pages = extract_text_layer(make_pdf(["Facture n° 42\nCafé crème (x2) — 7,50 €"]))
+    text = "Facture n° 42\nCafé crème (x2) — 7,50 €"
 
-    assert pages[0].text == "Facture n° 42\nCafé crème (x2) — 7,50 €"
+    assert _texts(make_pdf([text])) == [text]
 
 
 def test_parallel_calls_are_safe() -> None:
@@ -56,15 +64,27 @@ def test_parallel_calls_are_safe() -> None:
     documents = {f"Document {number}": make_pdf([f"Document {number}"]) for number in range(8)}
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(extract_text_layer, list(documents.values()) * 10))
+        results = list(pool.map(_texts, list(documents.values()) * 10))
 
-    assert [pages[0].text for pages in results] == list(documents) * 10
+    assert [texts[0] for texts in results] == list(documents) * 10
+
+
+def test_lock_is_held_for_one_page_at_a_time_not_the_whole_document() -> None:
+    # Other files can use PDFium between two pages of a long document.
+    with PdfReader(make_pdf(["First page", Image.new("L", (20, 20))])) as pdf:
+        assert not PDFIUM_LOCK.locked()
+        pdf.page_text(0)
+        assert not PDFIUM_LOCK.locked()
+        pdf.image_coverage(1)
+        assert not PDFIUM_LOCK.locked()
+        pdf.render_page(1, dpi=72, max_pixels=NO_PIXEL_LIMIT)
+        assert not PDFIUM_LOCK.locked()
 
 
 def test_keeps_hyphens_at_line_ends() -> None:
-    pages = extract_text_layer(make_pdf(["A docu-\nment and a well-known\nhyphen-\nated word"]))
+    text = "A docu-\nment and a well-known\nhyphen-\nated word"
 
-    assert pages[0].text == "A docu-\nment and a well-known\nhyphen-\nated word"
+    assert _texts(make_pdf([text])) == [text]
 
 
 # --- unreadable PDFs ----------------------------------------------------------
@@ -82,7 +102,7 @@ def test_password_protected_pdf_is_reported() -> None:
     locked = _encrypt(make_pdf(["Secret"]), user_password="open-me", owner_password="owner")
 
     with pytest.raises(EncryptedPdfError, match="password-protected"):
-        extract_text_layer(locked)
+        _texts(locked)
 
 
 def test_unsupported_encryption_is_reported_as_protected_not_damaged() -> None:
@@ -92,14 +112,14 @@ def test_unsupported_encryption_is_reported_as_protected_not_damaged() -> None:
     assert custom_handler != encrypted
 
     with pytest.raises(EncryptedPdfError, match="encrypted"):
-        extract_text_layer(custom_handler)
+        _texts(custom_handler)
 
 
 def test_owner_password_only_pdf_is_still_read() -> None:
     # Restrictions such as "no copy" use an owner password; anyone can still open the file.
     restricted = _encrypt(make_pdf(["Readable"]), user_password="", owner_password="owner")
 
-    assert extract_text_layer(restricted)[0].text == "Readable"
+    assert _texts(restricted) == ["Readable"]
 
 
 @pytest.mark.parametrize(
@@ -112,7 +132,7 @@ def test_owner_password_only_pdf_is_still_read() -> None:
 )
 def test_damaged_pdf_is_reported(content: bytes) -> None:
     with pytest.raises(CorruptPdfError, match="damaged"):
-        extract_text_layer(content)
+        _texts(content)
 
 
 def test_pdf_with_a_missing_page_object_is_reported_as_damaged() -> None:
@@ -122,23 +142,20 @@ def test_pdf_with_a_missing_page_object_is_reported_as_damaged() -> None:
     assert broken != pdf
 
     with pytest.raises(CorruptPdfError, match="damaged"):
-        extract_text_layer(broken)
+        _texts(broken)
 
 
 def test_pdf_without_pages_is_reported_as_damaged() -> None:
     # PDFium refuses to load a document with zero pages.
     with pytest.raises(CorruptPdfError):
-        extract_text_layer(make_pdf([]))
+        _texts(make_pdf([]))
 
 
 # --- rendering pages for OCR ----------------------------------------------------
 
-OCR_DPI = 300
-NO_PIXEL_LIMIT = 10**9
-
 
 def test_renders_a_page_in_grayscale_at_the_requested_dpi() -> None:
-    image = render_page(make_pdf(["Hello"]), 0, dpi=OCR_DPI, max_pixels=NO_PIXEL_LIMIT)
+    image = _render(make_pdf(["Hello"]), 0)
 
     # US Letter is 8.5 x 11 inches. pypdfium2 rounds each side up, so allow one pixel more.
     width, height = image.size
@@ -150,8 +167,8 @@ def test_renders_the_requested_page() -> None:
     black_scan = Image.new("L", (40, 40), "black")
     pdf = make_pdf(["Text page", black_scan])
 
-    text_page = render_page(pdf, 0, dpi=72, max_pixels=NO_PIXEL_LIMIT)
-    scanned_page = render_page(pdf, 1, dpi=72, max_pixels=NO_PIXEL_LIMIT)
+    text_page = _render(pdf, 0, dpi=72)
+    scanned_page = _render(pdf, 1, dpi=72)
 
     assert text_page.getextrema()[1] == WHITE  # mostly white paper
     assert scanned_page.getextrema() == (BLACK, BLACK)  # the scan covers the whole page
@@ -160,7 +177,7 @@ def test_renders_the_requested_page() -> None:
 def test_lowers_the_dpi_of_a_page_too_large_for_the_pixel_limit() -> None:
     poster = make_pdf([None], page_size=(3370, 4768))  # A0, 47 x 66 inches
 
-    image = render_page(poster, 0, dpi=OCR_DPI, max_pixels=1_000_000)
+    image = _render(poster, 0, max_pixels=1_000_000)
 
     width, height = image.size
     assert width * height <= 1_000_000
@@ -172,7 +189,7 @@ def test_rendering_a_protected_pdf_is_reported() -> None:
     locked = _encrypt(make_pdf(["Secret"]), user_password="open-me", owner_password="owner")
 
     with pytest.raises(EncryptedPdfError):
-        render_page(locked, 0, dpi=OCR_DPI, max_pixels=NO_PIXEL_LIMIT)
+        _render(locked, 0)
 
 
 def test_rendering_a_broken_page_is_reported_as_damaged() -> None:
@@ -180,7 +197,7 @@ def test_rendering_a_broken_page_is_reported_as_damaged() -> None:
     broken = pdf.replace(b"/Kids [4 0 R 6 0 R]", b"/Kids [4 0 R 99 0 R]")
 
     with pytest.raises(CorruptPdfError, match="damaged"):
-        render_page(broken, 1, dpi=OCR_DPI, max_pixels=NO_PIXEL_LIMIT)
+        _render(broken, 1)
 
 
 # --- image coverage -----------------------------------------------------------------
@@ -188,10 +205,10 @@ def test_rendering_a_broken_page_is_reported_as_damaged() -> None:
 LETTER_WIDTH, LETTER_HEIGHT = 612, 792
 
 
-def _coverage(page: PdfPage) -> float:
-    coverage = extract_text_layer(make_pdf([page]))[0].image_coverage
-    assert coverage is not None  # measured on every page by default
-    return coverage
+def _coverage(page: PdfPage | bytes) -> float:
+    content = page if isinstance(page, bytes) else make_pdf([page])
+    with PdfReader(content) as pdf:
+        return pdf.image_coverage(0)
 
 
 def _photo() -> Image.Image:
@@ -250,12 +267,4 @@ def test_page_with_no_visible_area_has_no_coverage() -> None:
     )
     assert outside != pdf
 
-    assert extract_text_layer(outside)[0].image_coverage == 0.0
-
-
-def test_measures_coverage_only_on_the_pages_asked_for() -> None:
-    pdf = make_pdf(["A page with plenty of typed text on it", _photo()])
-
-    pages = extract_text_layer(pdf, measure_coverage=lambda text: not text)
-
-    assert [page.image_coverage for page in pages] == [None, pytest.approx(1.0, abs=0.01)]
+    assert _coverage(outside) == 0.0

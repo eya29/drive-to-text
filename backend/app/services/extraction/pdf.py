@@ -5,8 +5,9 @@ Extracts the text layer of native PDFs, and renders pages without one to images 
 
 import math
 import threading
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Self
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
@@ -32,71 +33,86 @@ Bounds = tuple[float, float, float, float]  # left, bottom, right, top, in point
 MAX_FORM_DEPTH = 15
 
 
-@dataclass(frozen=True)
-class PdfPageText:
-    index: int  # 0-based page number
-    text: str  # Empty when the page has no text layer (a scanned page, a blank page).
-    # Share of the page covered by images, from 0 to 1 (a scanned page is close to 1).
-    # None when it wasn't measured.
-    image_coverage: float | None = None
+class PdfReader:
+    """An open PDF, read one page at a time. Use it as a context manager.
 
+    Every call takes PDFIUM_LOCK for one page only: a long document never holds up the other
+    files being processed for more than one page at a time.
 
-# Called with a page's text: True when that page's image coverage is needed.
-CoverageFilter = Callable[[str], bool]
-
-
-def _every_page(_text: str) -> bool:
-    return True
-
-
-def extract_text_layer(
-    content: bytes, *, measure_coverage: CoverageFilter = _every_page
-) -> list[PdfPageText]:
-    """Return the text layer of every page, in page order, with how much of it is image.
-
-    Image coverage is measured only on pages for which `measure_coverage` returns True:
-    it walks every object on the page, which is slow on drawings made of many shapes.
-    Raises EncryptedPdfError or CorruptPdfError when the PDF can't be read.
-    PDFs protected only by an owner password (print or copy restrictions) open normally.
+    Raises EncryptedPdfError or CorruptPdfError when the PDF, or one of its pages, can't be
+    read. PDFs protected only by an owner password (print or copy restrictions) open normally.
     """
-    with PDFIUM_LOCK:
-        document = open_pdf(content)
-        try:
-            return [_read_page(document, index, measure_coverage) for index in range(len(document))]
-        finally:
-            document.close()
 
+    def __init__(self, content: bytes) -> None:
+        with PDFIUM_LOCK:
+            self._document = open_pdf(content)
+            self.page_count: int = len(self._document)
 
-def render_page(content: bytes, index: int, *, dpi: int, max_pixels: int) -> Image.Image:
-    """Render one page as a grayscale image for OCR.
+    def __enter__(self) -> Self:
+        return self
 
-    Renders at `dpi`, or lower for a page so large that the image would exceed `max_pixels`
-    (a poster-size page at 300 dpi takes hundreds of megabytes). The document is opened for
-    this page only, so PDFIUM_LOCK is held while one page renders, never during OCR.
-    Raises EncryptedPdfError or CorruptPdfError when the page can't be rendered.
-    """
-    with PDFIUM_LOCK:
-        document = open_pdf(content)
-        try:
-            page = document[index]
+    def __exit__(self, *_exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        with PDFIUM_LOCK:
+            self._document.close()
+
+    def page_text(self, index: int) -> str:
+        """The text layer of a page: empty when it has none (a scanned or blank page)."""
+        with self._page(index) as page:
+            text_page = page.get_textpage()
             try:
-                width, height = page.get_size()
-                scale = _render_scale(width, height, dpi=dpi, max_pixels=max_pixels)
-                # Grayscale: a third of the memory of colour, and Tesseract binarises anyway.
-                bitmap = page.render(scale=scale, grayscale=True)
-                try:
-                    # The image keeps the bitmap's buffer, which pypdfium2 allocates in Python,
-                    # so closing the bitmap here doesn't free the pixels.
-                    image: Image.Image = bitmap.to_pil()
-                    return image
-                finally:
-                    bitmap.close()
+                # get_text_range returns every character of the text layer. get_text_bounded
+                # would drop text placed outside the page box, and a page left with no text
+                # would then be mistaken for a scan.
+                text: str = text_page.get_text_range()
             finally:
-                page.close()
-        except pdfium.PdfiumError as error:
-            raise CorruptPdfError() from error
-        finally:
-            document.close()
+                text_page.close()
+        return normalise_text(text)
+
+    def image_coverage(self, index: int) -> float:
+        """Share of the visible page covered by images, from 0 to 1 (a scan is close to 1).
+
+        Walks every object on the page: slow on drawings made of many shapes, so call it only
+        when the answer is needed.
+        """
+        with self._page(index) as page:
+            return _image_coverage(page)
+
+    def render_page(self, index: int, *, dpi: int, max_pixels: int) -> Image.Image:
+        """Render a page as a grayscale image for OCR.
+
+        Renders at `dpi`, or lower for a page so large that the image would exceed
+        `max_pixels` (a poster-size page at 300 dpi takes hundreds of megabytes).
+        """
+        with self._page(index) as page:
+            width, height = page.get_size()
+            scale = _render_scale(width, height, dpi=dpi, max_pixels=max_pixels)
+            # Grayscale: a third of the memory of colour, and Tesseract binarises anyway.
+            bitmap = page.render(scale=scale, grayscale=True)
+            try:
+                # The image keeps the bitmap's buffer, which pypdfium2 allocates in Python,
+                # so closing the bitmap here doesn't free the pixels.
+                image: Image.Image = bitmap.to_pil()
+                return image
+            finally:
+                bitmap.close()
+
+    @contextmanager
+    def _page(self, index: int) -> Iterator[pdfium.PdfPage]:
+        """Load a page while holding PDFIUM_LOCK, and close it before releasing the lock."""
+        with PDFIUM_LOCK:
+            # A document can open while one of its pages is broken (missing page object,
+            # unreadable content): that is a damaged PDF too, not an internal error.
+            try:
+                page = self._document[index]
+                try:
+                    yield page
+                finally:
+                    page.close()
+            except pdfium.PdfiumError as error:
+                raise CorruptPdfError() from error
 
 
 def _render_scale(width: float, height: float, *, dpi: int, max_pixels: int) -> float:
@@ -118,30 +134,6 @@ def open_pdf(content: bytes) -> pdfium.PdfDocument:
         if error.err_code in PROTECTED_PDF_ERROR_CODES:
             raise EncryptedPdfError() from error
         raise CorruptPdfError() from error
-
-
-def _read_page(
-    document: pdfium.PdfDocument, index: int, measure_coverage: CoverageFilter
-) -> PdfPageText:
-    # A document can open while one of its pages is broken (missing page object,
-    # unreadable content): that is a damaged PDF too, not an internal error.
-    try:
-        page = document[index]
-        try:
-            text_page = page.get_textpage()
-            try:
-                # get_text_range returns every character of the text layer. get_text_bounded
-                # would drop text placed outside the page box, and a page left with no text
-                # would then be mistaken for a scan.
-                text = normalise_text(text_page.get_text_range())
-            finally:
-                text_page.close()
-            image_coverage = _image_coverage(page) if measure_coverage(text) else None
-        finally:
-            page.close()
-    except pdfium.PdfiumError as error:
-        raise CorruptPdfError() from error
-    return PdfPageText(index=index, text=text, image_coverage=image_coverage)
 
 
 def _image_coverage(page: pdfium.PdfPage) -> float:
