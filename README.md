@@ -42,7 +42,7 @@ Errors are answered as `{"detail": "<message for the user>"}`: 400 for a bad lin
 
 ## Development
 
-Requirements: [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you), [pre-commit](https://pre-commit.com/), and [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) 5 with the English, French and Arabic language packs, on your `PATH`:
+Requirements: [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you), [Node.js](https://nodejs.org/) 22.12 or later (24 recommended, see `frontend/.nvmrc`), [pre-commit](https://pre-commit.com/), and [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) 5 with the English, French and Arabic language packs, on your `PATH`:
 
 | System | Install Tesseract |
 |---|---|
@@ -60,6 +60,17 @@ uv run uvicorn app.main:app --reload
 
 # Checks (the same ones CI runs)
 uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+```
+
+```bash
+# Frontend, in a second terminal: open http://localhost:5173
+# Vite forwards /api to the backend on port 8000, so the backend must be running too.
+cd frontend
+npm ci
+npm run dev
+
+# Checks (the same ones CI runs)
+npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
 ```
 
 The OCR tests run the real Tesseract on images drawn in the test code. Without Tesseract they are skipped locally, but CI always runs them.
