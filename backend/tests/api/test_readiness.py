@@ -1,5 +1,7 @@
 """GET /api/health/ready: ready only when Tesseract runs with every OCR language pack."""
 
+import subprocess
+
 from fastapi.testclient import TestClient
 
 from tests.fakes import FakeRunner
@@ -35,3 +37,14 @@ def test_unavailable_when_tesseract_is_not_installed(
 
     assert response.status_code == 503
     assert "not installed" in response.json()["detail"]
+
+
+def test_unavailable_when_tesseract_does_not_answer_in_time(
+    client: TestClient, tesseract: FakeRunner
+) -> None:
+    tesseract.error = subprocess.TimeoutExpired("tesseract", 60)
+
+    response = client.get("/api/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "unavailable"

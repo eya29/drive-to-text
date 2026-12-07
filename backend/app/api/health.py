@@ -13,7 +13,7 @@ from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
 
 from app.api.dependencies import ServicesDep
-from app.services.extraction.errors import OcrUnavailableError
+from app.services.extraction.errors import OcrTimeoutError, OcrUnavailableError
 from app.services.extraction.ocr import OcrLanguage
 
 router = APIRouter(tags=["health"])
@@ -60,7 +60,8 @@ async def get_readiness(services: ServicesDep, response: Response) -> ReadinessR
     try:
         # Runs `tesseract --list-langs`, a blocking call: kept off the event loop.
         await asyncio.to_thread(services.ocr.check_languages, list(OcrLanguage))
-    except OcrUnavailableError as error:
+    # A hung Tesseract makes OCR as unusable as a missing one.
+    except (OcrUnavailableError, OcrTimeoutError) as error:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return ReadinessResponse(status="unavailable", detail=str(error))
     return ReadinessResponse(status="ready")
