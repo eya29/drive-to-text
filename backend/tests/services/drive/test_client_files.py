@@ -11,6 +11,7 @@ from app.services.drive.errors import (
     FileNotAccessibleError,
     FileTooLargeError,
     InvalidFileIdError,
+    InvalidResourceKeyError,
     UnsupportedFileTypeError,
 )
 from app.services.drive.models import DriveFile, SupportedMimeType
@@ -85,7 +86,27 @@ async def test_get_file_rejects_malformed_ids_without_calling_drive(
     assert not respx_mock.calls
 
 
+async def test_get_file_rejects_a_malformed_resource_key_without_calling_drive(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    with pytest.raises(InvalidResourceKeyError):
+        await drive.get_file(FILE_ID, resource_key="0-abc,1Other/0-xyz")
+
+    assert not respx_mock.calls
+
+
 # --- download ---------------------------------------------------------------
+
+
+async def test_download_rejects_a_malformed_resource_key_without_calling_drive(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    file = PDF_FILE.model_copy(update={"resource_key": "0-abc,1Other/0-xyz"})
+
+    with pytest.raises(InvalidResourceKeyError):
+        await drive.download(file, max_bytes=100)
+
+    assert not respx_mock.calls
 
 
 async def test_download_returns_content(respx_mock: respx.MockRouter, drive: DriveClient) -> None:

@@ -13,6 +13,7 @@ from app.services.drive.errors import (
     DriveUnavailableError,
     FolderNotAccessibleError,
     InvalidFolderIdError,
+    InvalidResourceKeyError,
     NotAFolderError,
     UnexpectedDriveResponseError,
 )
@@ -225,6 +226,15 @@ async def test_rejects_malformed_folder_ids_without_calling_drive(
     assert not respx_mock.calls
 
 
+async def test_rejects_a_malformed_resource_key_without_calling_drive(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    with pytest.raises(InvalidResourceKeyError):
+        await drive.list_files(FolderRef(folder_id=FOLDER_ID, resource_key="0-abc/x"))
+
+    assert not respx_mock.calls
+
+
 async def test_link_to_a_file_is_rejected(respx_mock: respx.MockRouter, drive: DriveClient) -> None:
     respx_mock.get(FOLDER_URL).respond(
         json={"id": FOLDER_ID, "name": "a.pdf", "mimeType": "application/pdf", "size": "1"}
@@ -304,5 +314,6 @@ async def test_endless_pagination_is_stopped(
     mock_folder(respx_mock)
     respx_mock.get(LIST_URL).respond(json={"files": [], "nextPageToken": "again"})
 
-    with pytest.raises(UnexpectedDriveResponseError, match="did not end"):
+    with pytest.raises(UnexpectedDriveResponseError) as raised:
         await drive.list_files(FOLDER)
+    assert raised.value.detail == "folder listing did not end"

@@ -4,7 +4,15 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
-from app.services.drive.errors import InvalidDriveUrlError, InvalidFolderIdError
+from app.services.drive.errors import (
+    EmptyDriveUrlError,
+    GoogleDocsLinkError,
+    InvalidFolderIdError,
+    InvalidResourceKeyError,
+    NoFolderInLinkError,
+    NotADriveLinkError,
+    NotAFolderError,
+)
 
 DRIVE_HOST = "drive.google.com"
 # Google Docs, Sheets and Slides files live here: a common wrong paste, worth its own message.
@@ -12,6 +20,9 @@ DOCS_HOST = "docs.google.com"
 # Drive IDs are URL-safe base64-like strings. Validating them here also guarantees that an ID
 # can be put inside a Drive API query without escaping.
 DRIVE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{10,100}$")
+# Resource keys use the same characters. They go into a header that lists "id/key" pairs
+# separated by commas, so a "/", a "," or a line break would change what the header says.
+RESOURCE_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 
 
 @dataclass(frozen=True)
@@ -33,41 +44,38 @@ def parse_folder_url(raw_url: str) -> FolderRef:
     """
     text = raw_url.strip()
     if not text:
-        raise InvalidDriveUrlError("Paste the link of a public Google Drive folder.")
+        raise EmptyDriveUrlError()
     if "://" not in text:
         text = f"https://{text}"
 
     parts = urlsplit(text)
     host = (parts.hostname or "").lower()
     if host == DOCS_HOST:
-        raise InvalidDriveUrlError(
-            "This link points to a Google Docs, Sheets or Slides file, not a folder. "
-            "Paste the link of the folder that contains it."
-        )
+        raise GoogleDocsLinkError()
     if parts.scheme not in {"http", "https"} or host != DRIVE_HOST:
-        raise InvalidDriveUrlError(
-            "This is not a Google Drive folder link. It should start with "
-            "https://drive.google.com/drive/folders/."
-        )
+        raise NotADriveLinkError()
 
     segments = [segment for segment in parts.path.split("/") if segment]
     query = parse_qs(parts.query)
 
     if "file" in segments:
-        raise InvalidDriveUrlError(
-            "This link points to a file, not a folder. "
-            "Paste the link of the folder that contains it."
-        )
+        raise NotAFolderError()
 
     folder_id = _folder_id_from_path(segments) or _first(query.get("id"))
     if folder_id is None:
-        raise InvalidDriveUrlError(
-            "No folder found in this link. Open the folder in Google Drive and copy its link."
-        )
+        raise NoFolderInLinkError()
     if not DRIVE_ID_PATTERN.fullmatch(folder_id):
         raise InvalidFolderIdError()
 
-    return FolderRef(folder_id=folder_id, resource_key=_first(query.get("resourcekey")))
+    resource_key = _first(query.get("resourcekey"))
+    check_resource_key(resource_key)
+    return FolderRef(folder_id=folder_id, resource_key=resource_key)
+
+
+def check_resource_key(resource_key: str | None) -> None:
+    """Refuse a resource key that could change the request header it is sent in."""
+    if resource_key is not None and not RESOURCE_KEY_PATTERN.fullmatch(resource_key):
+        raise InvalidResourceKeyError()
 
 
 def _folder_id_from_path(segments: list[str]) -> str | None:

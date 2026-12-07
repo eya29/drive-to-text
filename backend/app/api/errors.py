@@ -6,6 +6,7 @@ unknown language, a body over its limits) gets the same shape: FastAPI's own ans
 list there, which a client showing `detail` as text could not display.
 """
 
+import logging
 import math
 from http import HTTPStatus
 from typing import cast
@@ -27,7 +28,10 @@ from app.services.drive.errors import (
     InvalidDriveUrlError,
     NotAFolderError,
     RetryableDriveError,
+    UnexpectedDriveResponseError,
 )
+
+logger = logging.getLogger(__name__)
 
 # First match wins. Errors the user can fix are 4xx; problems on the server's side or
 # Google's are 5xx.
@@ -70,6 +74,9 @@ def status_for(error: Exception) -> HTTPStatus:
 
 
 async def _error_response(_request: Request, error: Exception) -> JSONResponse:
+    if isinstance(error, UnexpectedDriveResponseError):
+        # The user is told to try again; the operator needs to know what Google sent.
+        logger.warning("Unexpected answer from Google Drive: %s", error.detail)
     headers = {}
     if isinstance(error, RetryableDriveError) and error.retry_after_seconds is not None:
         # Passes Google's own wait time on, so the browser knows when to try again.

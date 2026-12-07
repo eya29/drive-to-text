@@ -29,7 +29,7 @@ from app.services.drive.errors import (
     UnsupportedFileTypeError,
 )
 from app.services.drive.models import DriveFile, DriveFolder, FolderListing, SupportedMimeType
-from app.services.drive.url_parser import DRIVE_ID_PATTERN, FolderRef
+from app.services.drive.url_parser import DRIVE_ID_PATTERN, FolderRef, check_resource_key
 
 DRIVE_API_URL = "https://www.googleapis.com/drive/v3"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
@@ -117,6 +117,7 @@ class DriveClient:
         # parse_folder_url already checks the ID, but a FolderRef can be built from any string:
         # check again, because the ID goes into the URL path and into the search query.
         _check_id(folder.folder_id, InvalidFolderIdError)
+        check_resource_key(folder.resource_key)
         metadata = await self._get_item(
             folder.folder_id,
             resource_key=folder.resource_key,
@@ -155,6 +156,7 @@ class DriveClient:
         from what a browser sent. Raises if the file is missing, private or not a PDF/image.
         """
         _check_id(file_id)
+        check_resource_key(resource_key)
         item = await self._get_item(
             file_id, resource_key=resource_key, not_found_error=FileNotAccessibleError()
         )
@@ -170,6 +172,7 @@ class DriveClient:
         bytes actually received, because metadata can be stale.
         """
         _check_id(file.id)
+        check_resource_key(file.resource_key)
         if file.size_bytes > max_bytes:
             raise FileTooLargeError(max_bytes, file.size_bytes)
         return await self._with_retries(lambda: self._download_once(file, max_bytes))
