@@ -5,6 +5,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
+from app.api.errors import retry_after_header
 from app.services.drive.client import DRIVE_API_URL, FOLDER_MIME_TYPE
 
 FOLDER_ID = "1FolderIdAbCdEfGhIjKlMnOp"
@@ -126,3 +127,28 @@ def test_a_request_that_is_not_json_gets_a_message(client: TestClient) -> None:
 
     assert response.status_code == 422
     assert isinstance(response.json()["detail"], str)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "header"),
+    [
+        pytest.param(0.0, 1, id="zero-waits-one-second"),
+        pytest.param(0.4, 1, id="part-of-a-second-waits-one"),
+        pytest.param(2.5, 3, id="rounded-up"),
+        pytest.param(7.0, 7, id="whole-seconds-kept"),
+    ],
+)
+def test_retry_after_is_never_shorter_than_googles_wait(seconds: float, header: int) -> None:
+    assert retry_after_header(seconds) == header
+
+
+def test_a_rate_limit_with_no_wait_still_asks_for_one_second(
+    respx_mock: respx.MockRouter, client: TestClient
+) -> None:
+    respx_mock.get(FOLDER_URL).mock(
+        return_value=_google_error(429, "rateLimitExceeded", headers={"Retry-After": "0"})
+    )
+
+    response = client.post("/api/folders", json={"url": FOLDER_LINK})
+
+    assert response.headers["Retry-After"] == "1"

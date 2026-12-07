@@ -6,6 +6,7 @@ unknown language, a body over its limits) gets the same shape: FastAPI's own ans
 list there, which a client showing `detail` as text could not display.
 """
 
+import math
 from http import HTTPStatus
 from typing import cast
 
@@ -49,6 +50,8 @@ DEFAULT_STATUS = HTTPStatus.BAD_GATEWAY
 INVALID_REQUEST_MESSAGE = (
     "The request could not be read ({problem}). Reload the page and try again."
 )
+# Retry-After is whole seconds. 0 would tell the browser to retry at once, into the same limit.
+MIN_RETRY_AFTER_SECONDS = 1
 # Where FastAPI says the request body is, before the field's own path.
 BODY_LOCATION = "body"
 
@@ -64,10 +67,15 @@ async def _error_response(_request: Request, error: Exception) -> JSONResponse:
     headers = {}
     if isinstance(error, RetryableDriveError) and error.retry_after_seconds is not None:
         # Passes Google's own wait time on, so the browser knows when to try again.
-        headers["Retry-After"] = str(round(error.retry_after_seconds))
+        headers["Retry-After"] = str(retry_after_header(error.retry_after_seconds))
     return JSONResponse(
         status_code=status_for(error), content={"detail": str(error)}, headers=headers
     )
+
+
+def retry_after_header(seconds: float) -> int:
+    """Whole seconds to wait, rounded up: waiting a little longer is safe, shorter is not."""
+    return max(math.ceil(seconds), MIN_RETRY_AFTER_SECONDS)
 
 
 async def _invalid_request_response(_request: Request, error: Exception) -> JSONResponse:
