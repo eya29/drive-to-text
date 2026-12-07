@@ -1,0 +1,151 @@
+"""Run a batch: fetch, download and read several files at once, reporting each file's status.
+
+A file that fails never stops the others: its error becomes its status. Downloads run on the
+event loop; reading runs in worker threads, as PDF parsing and OCR are blocking.
+"""
+
+import asyncio
+import logging
+from collections.abc import AsyncGenerator, Callable, Sequence
+from typing import Protocol
+
+from app.services.batch.errors import (
+    EmptyBatchError,
+    NoLanguageSelectedError,
+    TooManyFilesError,
+    UnexpectedFileError,
+)
+from app.services.batch.models import FileRequest, FileStatus, FileUpdate
+from app.services.drive.errors import DriveError
+from app.services.drive.models import DriveFile
+from app.services.extraction.errors import ExtractionError, OcrFailedError
+from app.services.extraction.models import ExtractionResult
+from app.services.extraction.ocr import OcrLanguage
+
+logger = logging.getLogger(__name__)
+
+# OCR keeps a CPU core busy per file: more files at once only makes each one slower.
+MAX_CONCURRENT_FILES = 4
+# A batch is shown on one page and returned as one JSON export.
+MAX_FILES_PER_BATCH = 100
+
+
+class FileSource(Protocol):
+    """Where files come from: the Drive client in the app, a fake in tests."""
+
+    async def get_file(self, file_id: str, *, resource_key: str | None = None) -> DriveFile: ...
+
+    async def download(self, file: DriveFile, *, max_bytes: int) -> bytes: ...
+
+
+class TextExtractor(Protocol):
+    """Reads a file's text: the extraction router in the app, a fake in tests. Blocking."""
+
+    def extract(self, content: bytes, languages: Sequence[OcrLanguage]) -> ExtractionResult: ...
+
+
+class BatchRunner:
+    def __init__(
+        self,
+        source: FileSource,
+        extractor: TextExtractor,
+        *,
+        max_file_bytes: int,
+        max_concurrent_files: int = MAX_CONCURRENT_FILES,
+        max_files: int = MAX_FILES_PER_BATCH,
+    ) -> None:
+        if max_concurrent_files < 1:
+            raise ValueError("max_concurrent_files must be at least 1")
+        if max_files < 1:
+            raise ValueError("max_files must be at least 1")
+        self._source = source
+        self._extractor = extractor
+        self._max_file_bytes = max_file_bytes
+        self._max_concurrent_files = max_concurrent_files
+        self._max_files = max_files
+
+    def run(
+        self, files: Sequence[FileRequest], languages: Sequence[OcrLanguage]
+    ) -> AsyncGenerator[FileUpdate]:
+        """Start processing `files` and return their status updates as they happen.
+
+        First comes a PENDING update for every file, in the order given, then PROCESSING,
+        DONE or FAILED updates in the order they happen. Each file ends with exactly one DONE
+        or FAILED update. A file selected twice is processed once.
+
+        Raises EmptyBatchError, TooManyFilesError or NoLanguageSelectedError here, before any
+        file is touched. Closing the iterator early stops the files still in progress.
+        """
+        unique_files = list({file.id: file for file in files}.values())
+        if not unique_files:
+            raise EmptyBatchError()
+        if len(unique_files) > self._max_files:
+            raise TooManyFilesError(self._max_files, len(unique_files))
+        if not languages:
+            raise NoLanguageSelectedError()
+        return self._updates(unique_files, tuple(languages))
+
+    async def _updates(
+        self, files: list[FileRequest], languages: tuple[OcrLanguage, ...]
+    ) -> AsyncGenerator[FileUpdate]:
+        for file in files:
+            yield FileUpdate(file_id=file.id, status=FileStatus.PENDING)
+
+        updates: asyncio.Queue[FileUpdate] = asyncio.Queue()
+        slots = asyncio.Semaphore(self._max_concurrent_files)
+        tasks = [
+            asyncio.create_task(self._process(file, languages, slots, updates.put_nowait))
+            for file in files
+        ]
+        try:
+            unfinished = len(files)
+            while unfinished:
+                update = await updates.get()
+                if update.status.is_final:
+                    unfinished -= 1
+                yield update
+        finally:
+            # Reached early when the caller stops listening (the browser tab was closed).
+            # A file already in a worker thread runs on to its own time limit, but its
+            # result is dropped and no new file starts.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _process(
+        self,
+        request: FileRequest,
+        languages: tuple[OcrLanguage, ...],
+        slots: asyncio.Semaphore,
+        emit: Callable[[FileUpdate], None],
+    ) -> None:
+        """Process one file and emit its updates. Never raises: failures become FAILED."""
+        name: str | None = None
+        try:
+            async with slots:
+                emit(FileUpdate(file_id=request.id, status=FileStatus.PROCESSING))
+                # The type and size come from Drive, never from what the browser sent.
+                drive_file = await self._source.get_file(
+                    request.id, resource_key=request.resource_key
+                )
+                name = drive_file.name
+                content = await self._source.download(drive_file, max_bytes=self._max_file_bytes)
+                result = await asyncio.to_thread(self._extractor.extract, content, languages)
+        except (DriveError, ExtractionError) as error:
+            _log_failure(request.id, error)
+            emit(_failed(request.id, name, str(error)))
+        except Exception:
+            logger.exception("Unexpected error while processing file %s", request.id)
+            emit(_failed(request.id, name, str(UnexpectedFileError())))
+        else:
+            emit(FileUpdate(file_id=request.id, status=FileStatus.DONE, name=name, result=result))
+
+
+def _failed(file_id: str, name: str | None, error: str) -> FileUpdate:
+    return FileUpdate(file_id=file_id, status=FileStatus.FAILED, name=name, error=error)
+
+
+def _log_failure(file_id: str, error: DriveError | ExtractionError) -> None:
+    # The user sees the message; the logs also get Tesseract's own output when OCR failed.
+    detail = f" ({error.detail})" if isinstance(error, OcrFailedError) else ""
+    logger.info("File %s failed: %s%s", file_id, type(error).__name__, detail)
