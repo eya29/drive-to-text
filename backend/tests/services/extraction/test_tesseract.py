@@ -2,8 +2,6 @@
 
 import subprocess
 import sys
-from collections.abc import Sequence
-from dataclasses import dataclass, field
 from io import BytesIO
 
 import pytest
@@ -16,27 +14,9 @@ from app.services.extraction.errors import (
 )
 from app.services.extraction.ocr import OcrLanguage
 from app.services.extraction.tesseract import TesseractOcrEngine, run_command
+from tests.fakes import FakeRunner
 
 ENGLISH, FRENCH, ARABIC = OcrLanguage.ENGLISH, OcrLanguage.FRENCH, OcrLanguage.ARABIC
-
-
-@dataclass
-class FakeRunner:
-    """Records each call and answers with a fixed result, or raises a fixed error."""
-
-    stdout: bytes = b""
-    stderr: bytes = b""
-    returncode: int = 0
-    error: Exception | None = None
-    calls: list[tuple[list[str], bytes, float]] = field(default_factory=list)
-
-    def __call__(
-        self, args: Sequence[str], stdin: bytes, timeout_seconds: float
-    ) -> subprocess.CompletedProcess[bytes]:
-        self.calls.append((list(args), stdin, timeout_seconds))
-        if self.error is not None:
-            raise self.error
-        return subprocess.CompletedProcess(args, self.returncode, self.stdout, self.stderr)
 
 
 def _page() -> Image.Image:

@@ -12,7 +12,33 @@ Settings are read from a `.env` file at the repository root. Start from the temp
 cp .env.example .env
 ```
 
-The only required value is `DRIVE_API_KEY`, a Google Drive API key. [docs/drive-api-key.md](docs/drive-api-key.md) explains how to create one in about five minutes (no OAuth, no billing).
+The only required value is `DRIVE_API_KEY`, a Google Drive API key. [docs/drive-api-key.md](docs/drive-api-key.md) explains how to create one in about five minutes (no OAuth, no billing). Every other setting (batch size, files processed at once, time and page limits, OCR resolution) has a default, documented in `.env.example`.
+
+## API
+
+Interactive documentation is served at `/docs` once the API runs.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/folders` | Body `{"url": "<folder link>"}`. Returns the folder's name, its PDFs, PNGs and JPEGs (`id`, `name`, `mime_type`, `size_bytes`, `resource_key`) and `skipped_count`, the other items left out. |
+| `POST /api/batches` | Body `{"files": [{"id": "...", "resource_key": null}], "languages": ["ara", "fra", "eng"]}` (`languages` defaults to all three). Streams [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html), described below. |
+| `GET /api/health` | Liveness: `{"status": "ok", "version": "..."}`. |
+| `GET /api/health/ready` | Readiness: 200 when Tesseract runs with the `ara`, `eng` and `fra` packs, 503 when OCR can't run (the server log says why). The answer is cached for 30 seconds. |
+
+A batch streams two kinds of events:
+
+- `file`, each time a file's status changes: `pending` for every file first, then `processing`, then `done` with its `text`, `pages` (each with `page`, `method` and `text`), `method` (`pdf_parser`, `ocr` or `pdf_parser+ocr`) and `warnings`, or `failed` with an `error` message for the user.
+- `complete`, once every file is done or failed: the JSON export, with `generated_at`, `languages`, the `total`, `done` and `failed` counts, and every file's final result in the order selected.
+
+```text
+event: file
+data: {"file_id":"1AbC...","status":"done","name":"invoice.pdf","kind":"pdf","method":"pdf_parser","text":"Invoice 42 ...","pages":[{"page":1,"method":"pdf_parser","text":"Invoice 42 ..."}],"warnings":[],"error":null}
+
+event: complete
+data: {"generated_at":"2026-12-07T10:00:00Z","languages":["ara","fra","eng"],"total":1,"done":1,"failed":0,"files":[...]}
+```
+
+Errors are answered as `{"detail": "<message for the user>"}`: 400 for a bad link or a batch that can't start (no file, too many files, no language), 413 for a request body over 512 KiB, 422 for a request the API can't read (a missing field, an unknown language, a value over its limits), 404 for a private or missing folder, 403 when Google refuses access, 429 when Google limits requests (with its `Retry-After`), 503 when Google Drive or the server's API key can't be used, 502 for any other answer from Google.
 
 ## Development
 
