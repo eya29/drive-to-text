@@ -23,6 +23,11 @@ router = APIRouter(tags=["batches"])
 
 FILE_EVENT = "file"
 COMPLETE_EVENT = "complete"
+# Errors are JSON, not events. Given as a model, FastAPI would document them with the
+# route's own media type, text/event-stream.
+JSON_ERROR = {
+    "application/json": {"schema": {"$ref": f"#/components/schemas/{ErrorResponse.__name__}"}}
+}
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,10 @@ async def start_batch(body: BatchRequest, services: ServicesDep) -> StartedBatch
 @router.post(
     "/batches",
     response_class=EventSourceResponse,
-    responses={400: {"model": ErrorResponse, "description": "The batch can't start"}},
+    responses={
+        400: {"description": "The batch can't start", "content": JSON_ERROR},
+        422: {"description": "The request could not be read", "content": JSON_ERROR},
+    },
 )
 async def stream_batch(
     batch: Annotated[StartedBatch, Depends(start_batch)],

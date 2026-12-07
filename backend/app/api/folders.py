@@ -14,7 +14,9 @@ router = APIRouter(tags=["folders"])
     "/folders",
     responses={
         400: {"model": ErrorResponse, "description": "Not a Drive folder link"},
+        403: {"model": ErrorResponse, "description": "Google refused access to the folder"},
         404: {"model": ErrorResponse, "description": "Folder missing or not public"},
+        422: {"model": ErrorResponse, "description": "The request could not be read"},
         429: {"model": ErrorResponse, "description": "Google Drive is limiting requests"},
         503: {"model": ErrorResponse, "description": "Google Drive can't be used right now"},
     },

@@ -140,8 +140,32 @@ def test_a_batch_that_cant_start_gets_an_error_answer_not_a_stream(
         pytest.param({}, id="no-files-field"),
     ],
 )
-def test_a_malformed_request_is_refused(client: TestClient, body: dict[str, Any]) -> None:
-    assert client.post("/api/batches", json=body).status_code == 422
+def test_a_malformed_request_is_refused_with_a_message(
+    client: TestClient, body: dict[str, Any]
+) -> None:
+    response = client.post("/api/batches", json=body)
+
+    assert response.status_code == 422
+    assert response.json().keys() == {"detail"}
+    assert "Reload the page" in response.json()["detail"]
+
+
+def test_a_refused_request_names_the_field_without_echoing_its_value(client: TestClient) -> None:
+    response = client.post("/api/batches", json={"files": _selection(1), "languages": ["xx<b>"]})
+
+    detail = response.json()["detail"]
+    assert detail.startswith("The request could not be read (languages.0: Input should be")
+    assert "xx<b>" not in detail
+
+
+@pytest.mark.parametrize("status", ["400", "422"])
+def test_the_api_docs_show_batch_errors_as_json(status: str) -> None:
+    spec = create_app().openapi()
+
+    content = spec["paths"]["/api/batches"]["post"]["responses"][status]["content"]
+    assert list(content) == ["application/json"]
+    reference = content["application/json"]["schema"]["$ref"]
+    assert reference.removeprefix("#/components/schemas/") in spec["components"]["schemas"]
 
 
 @pytest.mark.anyio

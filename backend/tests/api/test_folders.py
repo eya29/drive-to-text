@@ -116,3 +116,13 @@ def test_a_link_too_long_to_be_real_is_refused(client: TestClient) -> None:
     response = client.post("/api/folders", json={"url": "https://drive.google.com/" + "a" * 3000})
 
     assert response.status_code == 422
+    assert response.json()["detail"].startswith("The request could not be read (url: ")
+
+
+def test_a_request_that_is_not_json_gets_a_message(client: TestClient) -> None:
+    response = client.post(
+        "/api/folders", content=b"not json", headers={"content-type": "application/json"}
+    )
+
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], str)

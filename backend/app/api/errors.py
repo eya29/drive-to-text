@@ -1,12 +1,16 @@
 """Turn service errors into HTTP answers: a status code and the error's message for the user.
 
 Every service error already carries a message written for the end user, so the answer is
-always `{"detail": "<that message>"}`, the same shape FastAPI uses for its own errors.
+always `{"detail": "<that message>"}`. A request the API can't read (a missing field, an
+unknown language, a body over its limits) gets the same shape: FastAPI's own answer puts a
+list there, which a client showing `detail` as text could not display.
 """
 
 from http import HTTPStatus
+from typing import cast
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.services.batch.errors import BatchError
@@ -41,6 +45,12 @@ ERROR_STATUSES: tuple[tuple[type[Exception], HTTPStatus], ...] = (
 )
 # Any other Drive error is an answer from Google the app did not expect.
 DEFAULT_STATUS = HTTPStatus.BAD_GATEWAY
+# The web page builds every request, so one it can't read comes from an outdated page.
+INVALID_REQUEST_MESSAGE = (
+    "The request could not be read ({problem}). Reload the page and try again."
+)
+# Where FastAPI says the request body is, before the field's own path.
+BODY_LOCATION = "body"
 
 
 def status_for(error: Exception) -> HTTPStatus:
@@ -60,6 +70,27 @@ async def _error_response(_request: Request, error: Exception) -> JSONResponse:
     )
 
 
+async def _invalid_request_response(_request: Request, error: Exception) -> JSONResponse:
+    # Registered for RequestValidationError only; Starlette types every handler as Exception.
+    problem = describe_first_problem(cast(RequestValidationError, error))
+    return JSONResponse(
+        status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+        content={"detail": INVALID_REQUEST_MESSAGE.format(problem=problem)},
+    )
+
+
+def describe_first_problem(error: RequestValidationError) -> str:
+    """The first problem as `field: what is wrong`, for example `languages.0: Input should be ...`.
+
+    Pydantic's messages name the rule that failed, never the value sent, so nothing the client
+    wrote is echoed back.
+    """
+    problem = error.errors()[0]
+    path = ".".join(str(part) for part in problem["loc"] if part != BODY_LOCATION)
+    return f"{path}: {problem['msg']}" if path else str(problem["msg"])
+
+
 def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(DriveError, _error_response)
     app.add_exception_handler(BatchError, _error_response)
+    app.add_exception_handler(RequestValidationError, _invalid_request_response)
