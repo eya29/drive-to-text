@@ -191,6 +191,19 @@ describe("the file list", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("101 files were selected.");
     expect(screen.getByRole("heading", { name: "Client documents" })).toBeInTheDocument();
   });
+
+  it.each([
+    ["the selection", "checkbox", `Select ${SCAN.name}`],
+    ["the languages", "button", "English"],
+  ] as const)("drops the API's refusal once the user changes %s", async (_, role, name) => {
+    const { api, user } = await openFolder();
+    await user.click(screen.getByRole("button", { name: /extract text/i }));
+    await api.refuse(new ApiError("101 files were selected.", 400));
+
+    await user.click(screen.getByRole(role, { name }));
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });
 
 /** The progress row of the file with this name. */

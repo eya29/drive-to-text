@@ -20,10 +20,17 @@ const FILTER_LABELS: Record<FileFilter, string> = { all: "All", pdf: "PDF", imag
 export const NO_FILE_MESSAGE = "Select at least one file.";
 export const NO_LANGUAGE_MESSAGE = "Select at least one OCR language.";
 
+/** What the Extract button sent, so the API's answer can be matched to it. */
+interface SentChoice {
+  selected: ReadonlySet<string>;
+  languages: readonly OcrLanguage[];
+}
+
 interface FilesScreenProps {
   url: string;
   listing: FolderListing;
   starting: boolean;
+  /** Why the API refused the last batch sent from this screen. */
   error: string | null;
   onChangeFolder: () => void;
   onStart: (files: DriveFile[], languages: OcrLanguage[]) => void;
@@ -45,6 +52,7 @@ export function FilesScreen({
   );
   const [filter, setFilter] = useState<FileFilter>("all");
   const [languages, setLanguages] = useState<readonly OcrLanguage[]>(OCR_LANGUAGES);
+  const [sentChoice, setSentChoice] = useState<SentChoice | null>(null);
 
   const shown = useMemo(
     () => listing.files.filter((file) => matchesFilter(file, filter)),
@@ -57,6 +65,10 @@ export function FilesScreen({
   const hiddenCount = chosen.filter((file) => !matchesFilter(file, filter)).length;
   const blocker =
     chosen.length === 0 ? NO_FILE_MESSAGE : languages.length === 0 ? NO_LANGUAGE_MESSAGE : null;
+  // The refusal is about the choice that was sent: once the user changes it, for instance to
+  // fix what the message asked, it no longer applies. Every change makes a new set or array.
+  const unchanged = sentChoice?.selected === selected && sentChoice.languages === languages;
+  const message = (unchanged ? error : null) ?? blocker;
 
   function toggleLanguage(language: OcrLanguage) {
     // Kept in the API's order whatever the order of the clicks: Arabic first reads best.
@@ -153,6 +165,7 @@ export function FilesScreen({
                 disabled={blocker !== null || starting}
                 title={blocker ?? undefined}
                 onClick={() => {
+                  setSentChoice({ selected, languages });
                   onStart(chosen, [...languages]);
                 }}
               >
@@ -160,10 +173,10 @@ export function FilesScreen({
                 <ArrowIcon />
               </button>
             </div>
-            {(error ?? blocker) !== null && (
+            {message !== null && (
               <div className="alert" role="alert">
                 <ErrorIcon />
-                <span>{error ?? blocker}</span>
+                <span>{message}</span>
               </div>
             )}
           </div>
