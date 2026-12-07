@@ -8,7 +8,8 @@ import { App, LEAVE_RUNNING_BATCH_MESSAGE } from "./App";
 import { ApiError, type ApiClient } from "./api/client";
 import type { BatchExport, DriveFile, FileResult, FolderListing, OcrLanguage } from "./api/types";
 import { NO_FILE_MESSAGE, NO_LANGUAGE_MESSAGE } from "./components/FilesScreen";
-import { COPY_REFUSED_MESSAGE, NO_EXPORT_HINT } from "./components/ResultsScreen";
+import { COPY_REFUSED_MESSAGE } from "./components/CopyButton";
+import { NO_EXPORT_HINT } from "./components/ResultsScreen";
 import { batchExport, done, driveFile, failed, listing, update } from "./test/fixtures";
 
 const FOLDER_URL = "https://drive.google.com/drive/folders/1Folder";
