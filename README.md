@@ -23,7 +23,7 @@ Interactive documentation is served at `/docs` once the API runs.
 | `POST /api/folders` | Body `{"url": "<folder link>"}`. Returns the folder's name, its PDFs, PNGs and JPEGs (`id`, `name`, `mime_type`, `size_bytes`, `resource_key`) and `skipped_count`, the other items left out. |
 | `POST /api/batches` | Body `{"files": [{"id": "...", "resource_key": null}], "languages": ["ara", "fra", "eng"]}` (`languages` defaults to all three). Streams [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html), described below. |
 | `GET /api/health` | Liveness: `{"status": "ok", "version": "..."}`. |
-| `GET /api/health/ready` | Readiness: 200 when Tesseract runs with the `ara`, `eng` and `fra` packs, 503 naming what is missing. |
+| `GET /api/health/ready` | Readiness: 200 when Tesseract runs with the `ara`, `eng` and `fra` packs, 503 naming what is missing. The answer is cached for 30 seconds. |
 
 A batch streams two kinds of events:
 
@@ -38,7 +38,7 @@ event: complete
 data: {"generated_at":"2026-12-07T10:00:00Z","languages":["ara","fra","eng"],"total":1,"done":1,"failed":0,"files":[...]}
 ```
 
-Errors are answered as `{"detail": "<message for the user>"}`: 400 for a bad link or a batch that can't start (no file, too many files, no language), 404 for a private or missing folder, 403 when Google refuses access, 429 when Google limits requests (with its `Retry-After`), 503 when Google Drive or the server's API key can't be used, 502 for any other answer from Google.
+Errors are answered as `{"detail": "<message for the user>"}`: 400 for a bad link or a batch that can't start (no file, too many files, no language), 422 for a request the API can't read (a missing field, an unknown language, a body over its limits), 404 for a private or missing folder, 403 when Google refuses access, 429 when Google limits requests (with its `Retry-After`), 503 when Google Drive or the server's API key can't be used, 502 for any other answer from Google.
 
 ## Development
 
