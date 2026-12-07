@@ -54,6 +54,9 @@ INVALID_REQUEST_MESSAGE = (
 MIN_RETRY_AFTER_SECONDS = 1
 # Where FastAPI says the request body is, before the field's own path.
 BODY_LOCATION = "body"
+# Pydantic's error type for a body that is not JSON at all. Its location is a character
+# position, which names no field.
+INVALID_JSON_ERROR = "json_invalid"
 
 
 def status_for(error: Exception) -> HTTPStatus:
@@ -94,6 +97,8 @@ def describe_first_problem(error: RequestValidationError) -> str:
     wrote is echoed back.
     """
     problem = error.errors()[0]
+    if problem["type"] == INVALID_JSON_ERROR:
+        return "the body is not valid JSON"
     path = ".".join(str(part) for part in problem["loc"] if part != BODY_LOCATION)
     return f"{path}: {problem['msg']}" if path else str(problem["msg"])
 

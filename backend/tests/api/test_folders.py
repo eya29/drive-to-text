@@ -126,7 +126,9 @@ def test_a_request_that_is_not_json_gets_a_message(client: TestClient) -> None:
     )
 
     assert response.status_code == 422
-    assert isinstance(response.json()["detail"], str)
+    assert response.json()["detail"].startswith(
+        "The request could not be read (the body is not valid JSON)."
+    )
 
 
 @pytest.mark.parametrize(
