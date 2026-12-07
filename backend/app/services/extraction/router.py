@@ -10,12 +10,18 @@ from app.services.extraction.errors import UnsupportedFileError
 from app.services.extraction.images import MAX_IMAGE_PIXELS, load_image
 from app.services.extraction.models import ExtractionMethod, ExtractionResult, PageText
 from app.services.extraction.ocr import OcrEngine, OcrLanguage
-from app.services.extraction.pdf import extract_text_layer, render_page
+from app.services.extraction.pdf import PdfPageText, extract_text_layer, render_page
 from app.services.extraction.sniff import FileKind, detect_file_kind
 
 # A page with fewer visible characters than this has no real text layer: a scan, perhaps
 # with a page number or a stamp added as text. It goes to OCR.
 SCANNED_PAGE_MIN_CHARS = 20
+# A page mostly covered by an image is a scan. Scanner apps often add a line of real text on
+# top ("Scanned with CamScanner", a date, a page number), which can pass the threshold above
+# and would hide the whole scan. Such a page still goes to OCR while its text layer stays
+# this short. A searchable scan carries the full page as hidden text, so it keeps its layer.
+SCAN_IMAGE_MIN_COVERAGE = 0.8
+SCAN_OVERLAY_MAX_CHARS = 200
 # Tesseract reads best at about 300 dpi; lower loses small print, higher only costs time.
 OCR_DPI = 300
 # OCR takes about a second per page: a long scanned PDF must not hold a worker for minutes.
@@ -79,7 +85,7 @@ class ExtractionRouter:
         skipped: list[int] = []
         ocr_pages = 0
         for page in extract_text_layer(content):
-            if self._has_text_layer(page.text):
+            if not self._needs_ocr(page):
                 pages.append(
                     PageText(index=page.index, method=ExtractionMethod.PDF_PARSER, text=page.text)
                 )
@@ -92,9 +98,14 @@ class ExtractionRouter:
         warnings = [self._skipped_pages_warning(skipped)] if skipped else []
         return pages, warnings
 
-    def _has_text_layer(self, text: str) -> bool:
-        visible_chars = sum(not char.isspace() for char in text)
-        return visible_chars >= self._scanned_page_min_chars
+    def _needs_ocr(self, page: PdfPageText) -> bool:
+        """True for a page with no real text layer: a scanned or blank page."""
+        visible_chars = sum(not char.isspace() for char in page.text)
+        if visible_chars < self._scanned_page_min_chars:
+            return True
+        return page.image_coverage >= SCAN_IMAGE_MIN_COVERAGE and (
+            visible_chars < SCAN_OVERLAY_MAX_CHARS
+        )
 
     def _ocr_page(self, content: bytes, index: int, languages: Sequence[OcrLanguage]) -> str:
         image = render_page(content, index, dpi=self._ocr_dpi, max_pixels=self._max_image_pixels)

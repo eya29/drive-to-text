@@ -25,15 +25,19 @@ PROTECTED_PDF_ERROR_CODES = frozenset({pdfium_c.FPDF_ERR_PASSWORD, pdfium_c.FPDF
 # PDF page sizes are in points: 72 per inch.
 POINTS_PER_INCH = 72
 
+Bounds = tuple[float, float, float, float]  # left, bottom, right, top, in points
+
 
 @dataclass(frozen=True)
 class PdfPageText:
     index: int  # 0-based page number
     text: str  # Empty when the page has no text layer (a scanned page, a blank page).
+    # Share of the page covered by images, from 0 to 1. A scanned page is close to 1.
+    image_coverage: float = 0.0
 
 
 def extract_text_layer(content: bytes) -> list[PdfPageText]:
-    """Return the text layer of every page, in page order.
+    """Return the text layer of every page, in page order, with how much of it is image.
 
     Raises EncryptedPdfError or CorruptPdfError when the PDF can't be read.
     PDFs protected only by an owner password (print or copy restrictions) open normally.
@@ -113,8 +117,32 @@ def _read_page(document: pdfium.PdfDocument, index: int) -> PdfPageText:
                 raw_text = text_page.get_text_range()
             finally:
                 text_page.close()
+            image_coverage = _image_coverage(page)
         finally:
             page.close()
     except pdfium.PdfiumError as error:
         raise CorruptPdfError() from error
-    return PdfPageText(index=index, text=normalise_text(raw_text))
+    return PdfPageText(index=index, text=normalise_text(raw_text), image_coverage=image_coverage)
+
+
+def _image_coverage(page: pdfium.PdfPage) -> float:
+    """Share of the visible page covered by images, from 0 to 1.
+
+    Images are summed, as some scanners store a page as several strips. Overlaps count twice,
+    so the result is capped at 1.
+    """
+    page_bounds: Bounds = page.get_bbox()
+    left, bottom, right, top = page_bounds
+    page_area = (right - left) * (top - bottom)
+    if page_area <= 0:
+        return 0.0
+    covered = 0.0
+    for image in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
+        image_bounds: Bounds = image.get_bounds()
+        image_left, image_bottom, image_right, image_top = image_bounds
+        # Only the part of the image inside the visible page counts.
+        width = min(right, image_right) - max(left, image_left)
+        height = min(top, image_top) - max(bottom, image_bottom)
+        if width > 0 and height > 0:
+            covered += width * height
+    return min(covered / page_area, 1.0)

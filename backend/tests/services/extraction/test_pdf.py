@@ -7,7 +7,7 @@ from pypdf import PdfWriter
 
 from app.services.extraction.errors import CorruptPdfError, EncryptedPdfError
 from app.services.extraction.pdf import PdfPageText, extract_text_layer, render_page
-from tests.pdf_factory import make_pdf
+from tests.pdf_factory import ImagePage, PdfPage, make_pdf
 
 BLACK, WHITE = 0, 255
 
@@ -181,3 +181,45 @@ def test_rendering_a_broken_page_is_reported_as_damaged() -> None:
 
     with pytest.raises(CorruptPdfError, match="damaged"):
         render_page(broken, 1, dpi=OCR_DPI, max_pixels=NO_PIXEL_LIMIT)
+
+
+# --- image coverage -----------------------------------------------------------------
+
+LETTER_WIDTH, LETTER_HEIGHT = 612, 792
+
+
+def _coverage(page: PdfPage) -> float:
+    return extract_text_layer(make_pdf([page]))[0].image_coverage
+
+
+def _photo() -> Image.Image:
+    return Image.new("L", (20, 20), "gray")
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        pytest.param("Typed text only", 0.0, id="text-only"),
+        pytest.param(None, 0.0, id="blank"),
+        pytest.param(_photo(), 1.0, id="full-page-scan"),
+        pytest.param(
+            ImagePage(_photo(), boxes=((0, 0, LETTER_WIDTH // 2, LETTER_HEIGHT // 2),)),
+            0.25,
+            id="quarter-page-photo",
+        ),
+        pytest.param(
+            ImagePage(_photo(), boxes=((LETTER_WIDTH // 2, 0, LETTER_WIDTH, LETTER_HEIGHT),)),
+            0.5,
+            id="image-half-off-the-page",
+        ),
+    ],
+)
+def test_measures_how_much_of_the_page_is_image(page: PdfPage, expected: float) -> None:
+    assert _coverage(page) == pytest.approx(expected, abs=0.01)
+
+
+def test_adds_up_a_scan_stored_as_several_strips() -> None:
+    half = LETTER_HEIGHT // 2
+    strips = ImagePage(_photo(), boxes=((0, half, LETTER_WIDTH, half), (0, 0, LETTER_WIDTH, half)))
+
+    assert _coverage(strips) == pytest.approx(1.0, abs=0.01)

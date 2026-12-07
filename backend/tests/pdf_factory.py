@@ -3,11 +3,13 @@
 Each page is one of:
 - a string: text drawn in Helvetica (WinAnsi encoding: Latin letters and accents);
 - an image: drawn over the whole page with no text layer, like a scanned page;
+- an ImagePage: an image in chosen boxes, with an optional line of real text on top;
 - None: no content at all, like a blank page.
 """
 
 import zlib
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from PIL import Image
 
@@ -15,7 +17,19 @@ PDF_HEADER = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"
 CATALOG_ID, PAGES_ID, FONT_ID = 1, 2, 3
 LETTER_SIZE = (612, 792)  # points, 72 per inch
 
-PdfPage = str | Image.Image | None
+Box = tuple[int, int, int, int]  # x, y, width, height in points
+
+
+@dataclass(frozen=True)
+class ImagePage:
+    """An image on the page, with an optional line of text such as a scanner's watermark."""
+
+    image: Image.Image
+    boxes: tuple[Box, ...] = ()  # where the image is drawn, once per box; empty: the whole page
+    text: str | None = None  # drawn as real text at the bottom of the page
+
+
+PdfPage = str | Image.Image | ImagePage | None
 
 
 def make_pdf(pages: Sequence[PdfPage], page_size: tuple[int, int] = LETTER_SIZE) -> bytes:
@@ -32,11 +46,13 @@ def make_pdf(pages: Sequence[PdfPage], page_size: tuple[int, int] = LETTER_SIZE)
         next_id += 2
         resources = b"/Font << /F1 3 0 R >>"
         if isinstance(page, Image.Image):
+            page = ImagePage(page)
+        if isinstance(page, ImagePage):
             image_id = next_id
             next_id += 1
-            objects[image_id] = _image_xobject(page)
+            objects[image_id] = _image_xobject(page.image)
             resources += b" /XObject << /Im1 %d 0 R >>" % image_id
-            stream = b"q %d 0 0 %d 0 0 cm /Im1 Do Q" % (width, height)
+            stream = _image_stream(page, page_size)
         else:
             stream = _text_stream(page)
         objects[content_id] = _stream_object(b"", stream)
@@ -72,6 +88,16 @@ def _image_xobject(image: Image.Image) -> bytes:
     dictionary = b"/Type /XObject /Subtype /Image /Width %d /Height %d " % grayscale.size
     dictionary += b"/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"
     return _stream_object(dictionary, zlib.compress(grayscale.tobytes()))
+
+
+def _image_stream(page: ImagePage, page_size: tuple[int, int]) -> bytes:
+    boxes = page.boxes or ((0, 0, *page_size),)
+    stream = b" ".join(
+        b"q %d 0 0 %d %d %d cm /Im1 Do Q" % (width, height, x, y) for x, y, width, height in boxes
+    )
+    if page.text:
+        stream += b" BT /F1 8 Tf 72 20 Td (%s) Tj ET" % _escape(page.text)
+    return stream
 
 
 def _text_stream(text: str | None) -> bytes:

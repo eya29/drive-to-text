@@ -13,7 +13,7 @@ from app.services.extraction.router import ExtractionRouter
 from app.services.extraction.tesseract import TesseractOcrEngine
 from tests.image_factory import text_image
 from tests.ocr_support import requires_tesseract, requires_text_shaping
-from tests.pdf_factory import make_pdf
+from tests.pdf_factory import ImagePage, make_pdf
 
 pytestmark = requires_tesseract
 
@@ -58,6 +58,18 @@ def test_mixed_pdf_keeps_the_text_layer_and_reads_the_scan(router: ExtractionRou
     assert result.pages[0].text == "Rapport annuel de la société, page dactylographiée"
     for keyword in ("Annexe", "numérisée", "Facture", "réglée"):
         assert keyword in result.pages[1].text
+
+
+def test_scan_with_a_scanner_watermark_is_still_read_with_ocr(router: ExtractionRouter) -> None:
+    page = ImagePage(
+        _scanned_page(["Contrat de location", "Loyer mensuel"]), text="Scanned with CamScanner"
+    )
+
+    result = router.extract(make_pdf([page]), [OcrLanguage.FRENCH])
+
+    assert result.method is ExtractionMethod.OCR
+    for keyword in ("Contrat", "location", "Loyer", "mensuel"):
+        assert keyword in result.text
 
 
 @requires_text_shaping

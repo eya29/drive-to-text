@@ -18,7 +18,7 @@ from app.services.extraction.ocr import OcrLanguage
 from app.services.extraction.router import NO_TEXT_WARNING, ExtractionRouter
 from app.services.extraction.sniff import FileKind
 from tests.image_factory import encode
-from tests.pdf_factory import make_pdf
+from tests.pdf_factory import ImagePage, make_pdf
 
 LANGUAGES = (OcrLanguage.FRENCH, OcrLanguage.ENGLISH)
 
@@ -214,6 +214,49 @@ def test_page_needs_enough_visible_text_to_skip_ocr(
     router: ExtractionRouter, page_text: str, method: ExtractionMethod
 ) -> None:
     result = router.extract(make_pdf([page_text]), LANGUAGES)
+
+    assert result.pages[0].method is method
+
+
+def _visible_text(chars: int) -> str:
+    """A line of real text with exactly `chars` visible characters."""
+    return " ".join("a" * chars)
+
+
+@pytest.mark.parametrize(
+    ("page", "method"),
+    [
+        pytest.param(
+            ImagePage(_scan(), text="Scanned with CamScanner"),
+            ExtractionMethod.OCR,
+            id="scan-with-a-watermark",
+        ),
+        pytest.param(
+            ImagePage(_scan(), text=_visible_text(199)),
+            ExtractionMethod.OCR,
+            id="scan-with-199-chars-of-text",
+        ),
+        pytest.param(
+            ImagePage(_scan(), text=_visible_text(200)),
+            ExtractionMethod.PDF_PARSER,
+            id="searchable-scan-with-200-chars",
+        ),
+        pytest.param(
+            ImagePage(_scan(), boxes=((0, 0, 612, 600),), text="A typed caption under a photo"),
+            ExtractionMethod.PDF_PARSER,
+            id="photo-covering-76-percent",
+        ),
+        pytest.param(
+            ImagePage(_scan(), boxes=((500, 700, 100, 80),), text="Company letter with a logo"),
+            ExtractionMethod.PDF_PARSER,
+            id="small-logo",
+        ),
+    ],
+)
+def test_page_mostly_covered_by_an_image_goes_to_ocr_unless_its_text_is_long(
+    router: ExtractionRouter, page: ImagePage, method: ExtractionMethod
+) -> None:
+    result = router.extract(make_pdf([page]), LANGUAGES)
 
     assert result.pages[0].method is method
 
