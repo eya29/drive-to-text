@@ -58,10 +58,25 @@ def test_parallel_calls_are_safe() -> None:
     assert [pages[0].text for pages in results] == list(documents) * 10
 
 
+def test_keeps_hyphens_at_line_ends() -> None:
+    pages = extract_text_layer(make_pdf(["A docu-\nment and a well-known\nhyphen-\nated word"]))
+
+    assert pages[0].text == "A docu-\nment and a well-known\nhyphen-\nated word"
+
+
 def test_normalise_text_unifies_line_endings_and_trims() -> None:
     raw = "  Title  \r\nLine one   \rLine\x00 two\n\n"
 
     assert normalise_text(raw) == "Title\nLine one\nLine two"
+
+
+@pytest.mark.parametrize("marker", ["￾", "\x02"])
+def test_normalise_text_restores_line_end_hyphen(marker: str) -> None:
+    assert normalise_text(f"docu{marker}ment") == "docu-\nment"
+
+
+def test_normalise_text_removes_control_characters_but_keeps_tabs() -> None:
+    assert normalise_text("Name\tValue\x07\x1b\x7f\x0c") == "Name\tValue"
 
 
 # --- unreadable PDFs ----------------------------------------------------------
