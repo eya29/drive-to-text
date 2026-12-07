@@ -124,6 +124,27 @@ async def test_sends_resource_key_for_old_shared_links(
         assert header == f"{FOLDER_ID}/0-key"
 
 
+async def test_missing_folder_asks_to_check_the_link(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    respx_mock.get(FOLDER_URL).mock(return_value=google_error(404, "notFound"))
+
+    with pytest.raises(FolderNotAccessibleError, match=r"doesn't exist.*Check the link"):
+        await drive.list_files(FOLDER)
+
+
+async def test_folder_in_the_trash_is_reported_as_missing(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    respx_mock.get(FOLDER_URL).respond(json={**FOLDER_METADATA, "trashed": True})
+    list_route = respx_mock.get(LIST_URL).respond(json={"files": []})
+
+    with pytest.raises(FolderNotAccessibleError):
+        await drive.list_files(FOLDER)
+
+    assert not list_route.called
+
+
 @pytest.mark.parametrize("bad_id", ["../about", "abc", "x' in parents or 'y12345"])
 async def test_rejects_malformed_folder_ids_without_calling_drive(
     respx_mock: respx.MockRouter, drive: DriveClient, bad_id: str

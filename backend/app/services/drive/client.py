@@ -35,6 +35,9 @@ from app.services.drive.url_parser import DRIVE_ID_PATTERN, FolderRef
 DRIVE_API_URL = "https://www.googleapis.com/drive/v3"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 ITEM_FIELDS = "id,name,mimeType,size,resourceKey"
+# A folder or file in the trash still answers files.get, so single-item lookups ask for the
+# flag. Listings don't need it: their query already excludes trashed items.
+METADATA_FIELDS = f"{ITEM_FIELDS},trashed"
 PAGE_SIZE = 1000  # Maximum allowed by the Drive API.
 MAX_PAGES = 50  # 50,000 files: far beyond a POC folder, but stops a runaway pagination loop.
 
@@ -78,6 +81,7 @@ class _ApiItem(BaseModel):
     mimeType: str = ""
     size: int | None = None  # Sent as a string; absent for Google Docs and folders.
     resourceKey: str | None = None
+    trashed: bool = False
 
 
 class _ApiFileList(BaseModel):
@@ -191,13 +195,17 @@ class DriveClient:
     async def _get_item(
         self, item_id: str, *, resource_key: str | None, not_found_error: DriveError
     ) -> _ApiItem:
-        return await self._get_json(
+        item = await self._get_json(
             f"/files/{item_id}",
             _ApiItem,
-            params={"fields": ITEM_FIELDS, "supportsAllDrives": "true"},
+            params={"fields": METADATA_FIELDS, "supportsAllDrives": "true"},
             resource_keys={item_id: resource_key},
             not_found_error=not_found_error,
         )
+        # For the user, a trashed item is gone: a trashed folder would otherwise list as empty.
+        if item.trashed:
+            raise not_found_error
+        return item
 
     async def _list_page(self, folder: FolderRef, page_token: str | None) -> _ApiFileList:
         params = {

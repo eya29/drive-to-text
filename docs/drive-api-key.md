@@ -22,7 +22,7 @@ The app reads public Drive folders through the official [Drive API v3](https://d
 2. Click **Share → General access → Anyone with the link → Viewer**. Files inside inherit this setting.
 3. Copy the folder link, for example `https://drive.google.com/drive/folders/<FOLDER_ID>?usp=sharing`.
 
-A folder left on **Restricted** is answered with *404 not found* by the API, and the app reports it as private.
+A folder left on **Restricted** is answered with *404 not found* by the API, and the app asks you to check the link and the folder's sharing setting. A folder in the trash is reported the same way.
 
 ## 3. Check the key
 

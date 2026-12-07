@@ -56,6 +56,23 @@ async def test_get_file_reports_private_file(
         await drive.get_file(FILE_ID)
 
 
+async def test_get_file_reports_file_in_the_trash(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    respx_mock.get(FILE_URL).respond(
+        json={
+            "id": FILE_ID,
+            "name": "old.pdf",
+            "mimeType": "application/pdf",
+            "size": "10",
+            "trashed": True,
+        }
+    )
+
+    with pytest.raises(FileNotAccessibleError, match="in the trash"):
+        await drive.get_file(FILE_ID)
+
+
 @pytest.mark.parametrize("bad_id", ["../about", "abc", "1FileId/../../x", "id with spaces12"])
 async def test_get_file_rejects_malformed_ids_without_calling_drive(
     respx_mock: respx.MockRouter, drive: DriveClient, bad_id: str

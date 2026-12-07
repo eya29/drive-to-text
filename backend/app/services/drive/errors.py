@@ -21,18 +21,18 @@ class InvalidFolderIdError(InvalidDriveUrlError):
 
 
 class FolderNotAccessibleError(DriveError):
-    """The folder is private, deleted or never existed (the API answers 404 for all three)."""
+    """The folder is private, in the trash or never existed (the API can't tell them apart)."""
 
     def __init__(self) -> None:
         super().__init__(
-            "This folder is private or doesn't exist. In Google Drive, set its General access "
-            "to 'Anyone with the link' and try again."
+            "This folder doesn't exist or isn't shared publicly. Check the link, and in Google "
+            "Drive set the folder's General access to 'Anyone with the link'."
         )
 
 
 class FileNotAccessibleError(DriveError):
     def __init__(self) -> None:
-        super().__init__("This file is private or no longer exists in Google Drive.")
+        super().__init__("This file is private, in the trash or no longer exists in Google Drive.")
 
 
 class NotAFolderError(DriveError):
