@@ -244,6 +244,29 @@ async def test_the_limit_is_shared_by_batches_running_at_once(
     assert source.most_active == 1
 
 
+async def test_a_second_batch_does_not_wait_for_the_whole_first_batch(
+    source: FakeSource, extractor: FakeExtractor
+) -> None:
+    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=2)
+    started: list[str] = []
+
+    async def run_batch(files: list[FileRequest]) -> None:
+        async for update in runner.run(files, LANGUAGES):
+            if update.status is FileStatus.PROCESSING:
+                started.append(update.file_id)
+
+    late_file = FileRequest(id=_file_id(99))
+
+    async def run_late_batch() -> None:
+        await asyncio.sleep(0)  # starts once the first batch has queued its files
+        await run_batch([late_file])
+
+    await asyncio.gather(run_batch(_requests(10)), run_late_batch())
+
+    # Takes the next free slot, right after the two files already running.
+    assert started.index(late_file.id) == 2
+
+
 async def test_a_closed_batch_keeps_its_slot_until_its_thread_ends(
     source: FakeSource, extractor: FakeExtractor
 ) -> None:
