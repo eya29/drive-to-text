@@ -360,7 +360,7 @@ def test_pdf_stops_at_the_time_limit_and_keeps_the_pages_read() -> None:
     assert [page.index for page in result.pages] == [0, 1, 2]
     assert len(ocr.calls) == 3
     assert result.warnings == (
-        "Reading stopped at the 25-second limit for one file: pages 4 to 5 were not read. "
+        "Reading stopped at the 25-second limit for one PDF: pages 4 to 5 were not read. "
         "Split the PDF into smaller files to read them.",
     )
 
@@ -371,7 +371,7 @@ def test_time_limit_warning_names_a_single_unread_page() -> None:
     result = router.extract(make_pdf([_scan()] * 4), LANGUAGES)
 
     assert result.warnings == (
-        "Reading stopped at the 25-second limit for one file: page 4 was not read. "
+        "Reading stopped at the 25-second limit for one PDF: page 4 was not read. "
         "Split the PDF into smaller files to read them.",
     )
 

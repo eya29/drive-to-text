@@ -32,7 +32,7 @@ MAX_OCR_PAGES = 30
 MAX_PDF_PAGES = 500
 # Time budget for one PDF. Checked between pages, so a page already started (one OCR call,
 # itself limited by Tesseract's own timeout) can finish past it, and the pages read are kept.
-MAX_SECONDS_PER_FILE = 120.0
+MAX_SECONDS_PER_PDF = 120.0
 
 NO_TEXT_WARNING = (
     "No text was found in this file. If it does contain text, check that the scan is sharp "
@@ -56,7 +56,7 @@ class ExtractionRouter:
         max_ocr_pages: int = MAX_OCR_PAGES,
         max_pdf_pages: int = MAX_PDF_PAGES,
         max_image_pixels: int = MAX_IMAGE_PIXELS,
-        time_limit_seconds: float = MAX_SECONDS_PER_FILE,
+        time_limit_seconds: float = MAX_SECONDS_PER_PDF,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if max_ocr_pages < 1:
@@ -161,7 +161,7 @@ class ExtractionRouter:
             else f"pages {first_page} to {last_page} were"
         )
         return (
-            f"Reading stopped at the {self._time_limit_seconds:g}-second limit for one file: "
+            f"Reading stopped at the {self._time_limit_seconds:g}-second limit for one PDF: "
             f"{unread} not read. Split the PDF into smaller files to read them."
         )
 
