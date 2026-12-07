@@ -1,0 +1,185 @@
+"""POST /api/batches: the stream of file statuses, the export, and batches that can't start."""
+
+import asyncio
+import json
+from collections.abc import MutableMapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.dependencies import Services, get_services
+from app.main import create_app
+from app.services.drive.errors import FileTooLargeError
+from tests.fakes import FakeExtractor, FakeSource
+
+ALL_LANGUAGES = ["ara", "fra", "eng"]
+
+
+def _file_id(number: int) -> str:
+    return f"1FileId{number:04d}AbCdEfGhIjKl"
+
+
+@dataclass(frozen=True)
+class Event:
+    name: str
+    data: Any
+
+
+def _events(stream: str) -> list[Event]:
+    """Parse a text/event-stream body as a browser would. Comment lines are skipped."""
+    events = []
+    for block in stream.replace("\r\n", "\n").split("\n\n"):
+        fields = dict(
+            line.split(": ", 1) for line in block.splitlines() if line and not line.startswith(":")
+        )
+        if fields:
+            events.append(Event(fields.get("event", "message"), json.loads(fields["data"])))
+    return events
+
+
+def _post_batch(client: TestClient, body: dict[str, Any]) -> list[Event]:
+    response = client.post("/api/batches", json=body)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    return _events(response.text)
+
+
+def _selection(*numbers: int) -> list[dict[str, str]]:
+    return [{"id": _file_id(number)} for number in numbers]
+
+
+def test_streams_each_files_status_then_the_export(client: TestClient) -> None:
+    events = _post_batch(client, {"files": _selection(1, 2), "languages": ["fra", "eng"]})
+
+    file_events = [event for event in events if event.name == "file"]
+    assert [event.data["status"] for event in file_events[:2]] == ["pending", "pending"]
+    for number in (1, 2):
+        statuses = [e.data["status"] for e in file_events if e.data["file_id"] == _file_id(number)]
+        assert statuses == ["pending", "processing", "done"]
+    assert events[-1].name == "complete"
+    assert len(events) == 7  # 3 events per file, then the export
+
+
+def test_a_done_event_carries_the_text_page_by_page(client: TestClient) -> None:
+    events = _post_batch(client, {"files": _selection(1)})
+
+    done = next(e.data for e in events if e.name == "file" and e.data["status"] == "done")
+    name = f"{_file_id(1)}.pdf"  # FakeSource names files after their id; their text is the name
+    assert done == {
+        "file_id": _file_id(1),
+        "status": "done",
+        "name": name,
+        "kind": "pdf",
+        "method": "pdf_parser",
+        "text": name,
+        "pages": [{"page": 1, "method": "pdf_parser", "text": name}],
+        "warnings": [],
+        "error": None,
+    }
+
+
+def test_the_export_keeps_the_selection_order_and_counts_the_outcomes(
+    client: TestClient, source: FakeSource
+) -> None:
+    source.download_errors[_file_id(2)] = FileTooLargeError(1000, 5000)
+
+    events = _post_batch(client, {"files": _selection(3, 2, 1)})
+
+    export = events[-1].data
+    assert [file["file_id"] for file in export["files"]] == [_file_id(n) for n in (3, 2, 1)]
+    assert [file["status"] for file in export["files"]] == ["done", "failed", "done"]
+    assert (export["total"], export["done"], export["failed"]) == (3, 2, 1)
+    assert export["files"][1]["error"] == str(FileTooLargeError(1000, 5000))
+    assert datetime.fromisoformat(export["generated_at"]).tzinfo is not None
+
+
+def test_all_three_languages_are_used_when_none_are_given(
+    client: TestClient, extractor: FakeExtractor
+) -> None:
+    events = _post_batch(client, {"files": _selection(1)})
+
+    assert events[-1].data["languages"] == ALL_LANGUAGES
+    assert [list(languages) for languages in extractor.languages] == [ALL_LANGUAGES]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param({"files": []}, "No file was selected", id="no-file"),
+        pytest.param(
+            {"files": [{"id": "1FileId\nFAKE LOG LINE"}]}, "not from this folder", id="malformed-id"
+        ),
+        pytest.param(
+            {"files": _selection(*range(101))}, "101 files were selected", id="too-many-files"
+        ),
+        pytest.param(
+            {"files": _selection(1), "languages": []}, "No OCR language", id="no-language"
+        ),
+    ],
+)
+def test_a_batch_that_cant_start_gets_an_error_answer_not_a_stream(
+    client: TestClient, source: FakeSource, body: dict[str, Any], message: str
+) -> None:
+    response = client.post("/api/batches", json=body)
+
+    assert response.status_code == 400
+    assert response.headers["content-type"] == "application/json"
+    assert message in response.json()["detail"]
+    assert source.downloads == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"files": _selection(1), "languages": ["deu"]}, id="unknown-language"),
+        pytest.param({"files": [{"id": "1" * 201}]}, id="id-too-long"),
+        pytest.param({"files": _selection(*range(1001))}, id="body-too-large"),
+        pytest.param({}, id="no-files-field"),
+    ],
+)
+def test_a_malformed_request_is_refused(client: TestClient, body: dict[str, Any]) -> None:
+    assert client.post("/api/batches", json=body).status_code == 422
+
+
+@pytest.mark.anyio
+async def test_a_client_that_leaves_stops_the_batch(services: Services, source: FakeSource) -> None:
+    # TestClient reads whole responses, so the app is called directly, as a server would.
+    source.gate = asyncio.Event()  # never set: downloads wait until cancelled
+    app = create_app()
+    app.dependency_overrides[get_services] = lambda: services
+    body = json.dumps({"files": _selection(1, 2)}).encode()
+    request_sent = False
+    client_left = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await client_left.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        if b'"status":"processing"' in message.get("body", b""):
+            client_left.set()  # the tab is closed while files are downloading
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "path": "/api/batches",
+        "raw_path": b"/api/batches",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+        "scheme": "http",
+        "root_path": "",
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=5)
+
+    assert source.cancelled == 2  # both downloads stopped

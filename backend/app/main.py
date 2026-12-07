@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
-from app.api import folders, health
+from app.api import batches, folders, health
 from app.api.dependencies import build_services
 from app.api.errors import register_error_handlers
 from app.config import Settings, get_settings
@@ -36,6 +36,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(folders.router, prefix=API_PREFIX)
+    app.include_router(batches.router, prefix=API_PREFIX)
     return app
 
 

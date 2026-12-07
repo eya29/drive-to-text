@@ -1,0 +1,68 @@
+"""Process the selected files as one batch, streaming each file's status as it changes."""
+
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+
+from app.api.dependencies import ServicesDep
+from app.api.schemas import (
+    BatchExportBuilder,
+    BatchRequest,
+    ErrorResponse,
+    FileResult,
+)
+from app.services.batch.models import FileRequest, FileUpdate
+from app.services.extraction.ocr import OcrLanguage
+
+router = APIRouter(tags=["batches"])
+
+FILE_EVENT = "file"
+COMPLETE_EVENT = "complete"
+
+
+@dataclass(frozen=True)
+class StartedBatch:
+    languages: list[OcrLanguage]
+    updates: AsyncGenerator[FileUpdate]
+
+
+async def start_batch(body: BatchRequest, services: ServicesDep) -> StartedBatch:
+    """Check the selection before the response starts.
+
+    A dependency runs before the stream opens, so a refused batch (no file, a malformed ID,
+    too many files, no language) gets a normal error answer instead of a broken stream.
+    """
+    files = [FileRequest(id=file.id, resource_key=file.resource_key) for file in body.files]
+    return StartedBatch(body.languages, services.batches.run(files, body.languages))
+
+
+@router.post(
+    "/batches",
+    response_class=EventSourceResponse,
+    responses={400: {"model": ErrorResponse, "description": "The batch can't start"}},
+)
+async def stream_batch(
+    batch: Annotated[StartedBatch, Depends(start_batch)],
+) -> AsyncIterator[ServerSentEvent]:
+    """Process the selected files, streaming server-sent events.
+
+    - `file`: a FileResult each time a file's status changes: pending for every file first,
+      then processing, then done (with its text) or failed (with a message for the user).
+    - `complete`: once every file is done or failed, a BatchExport: the JSON export.
+
+    Comment lines keep the connection alive while a long file is read. When the client
+    disconnects, the files not yet started are cancelled.
+    """
+    export = BatchExportBuilder(batch.languages)
+    # aclosing: stopping this stream early (the client left) also stops the batch.
+    async with aclosing(batch.updates) as updates:
+        async for update in updates:
+            result = FileResult.from_update(update)
+            export.record(result)
+            yield ServerSentEvent(event=FILE_EVENT, data=result)
+    yield ServerSentEvent(event=COMPLETE_EVENT, data=export.build(datetime.now(UTC)))
