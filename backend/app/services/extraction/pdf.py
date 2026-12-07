@@ -5,7 +5,7 @@ Extracts the text layer of native PDFs, and renders pages without one to images 
 
 import math
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import pypdfium2 as pdfium
@@ -36,20 +36,33 @@ MAX_FORM_DEPTH = 15
 class PdfPageText:
     index: int  # 0-based page number
     text: str  # Empty when the page has no text layer (a scanned page, a blank page).
-    # Share of the page covered by images, from 0 to 1. A scanned page is close to 1.
-    image_coverage: float = 0.0
+    # Share of the page covered by images, from 0 to 1 (a scanned page is close to 1).
+    # None when it wasn't measured.
+    image_coverage: float | None = None
 
 
-def extract_text_layer(content: bytes) -> list[PdfPageText]:
+# Called with a page's text: True when that page's image coverage is needed.
+CoverageFilter = Callable[[str], bool]
+
+
+def _every_page(_text: str) -> bool:
+    return True
+
+
+def extract_text_layer(
+    content: bytes, *, measure_coverage: CoverageFilter = _every_page
+) -> list[PdfPageText]:
     """Return the text layer of every page, in page order, with how much of it is image.
 
+    Image coverage is measured only on pages for which `measure_coverage` returns True:
+    it walks every object on the page, which is slow on drawings made of many shapes.
     Raises EncryptedPdfError or CorruptPdfError when the PDF can't be read.
     PDFs protected only by an owner password (print or copy restrictions) open normally.
     """
     with PDFIUM_LOCK:
         document = open_pdf(content)
         try:
-            return [_read_page(document, index) for index in range(len(document))]
+            return [_read_page(document, index, measure_coverage) for index in range(len(document))]
         finally:
             document.close()
 
@@ -107,7 +120,9 @@ def open_pdf(content: bytes) -> pdfium.PdfDocument:
         raise CorruptPdfError() from error
 
 
-def _read_page(document: pdfium.PdfDocument, index: int) -> PdfPageText:
+def _read_page(
+    document: pdfium.PdfDocument, index: int, measure_coverage: CoverageFilter
+) -> PdfPageText:
     # A document can open while one of its pages is broken (missing page object,
     # unreadable content): that is a damaged PDF too, not an internal error.
     try:
@@ -118,15 +133,15 @@ def _read_page(document: pdfium.PdfDocument, index: int) -> PdfPageText:
                 # get_text_range returns every character of the text layer. get_text_bounded
                 # would drop text placed outside the page box, and a page left with no text
                 # would then be mistaken for a scan.
-                raw_text = text_page.get_text_range()
+                text = normalise_text(text_page.get_text_range())
             finally:
                 text_page.close()
-            image_coverage = _image_coverage(page)
+            image_coverage = _image_coverage(page) if measure_coverage(text) else None
         finally:
             page.close()
     except pdfium.PdfiumError as error:
         raise CorruptPdfError() from error
-    return PdfPageText(index=index, text=normalise_text(raw_text), image_coverage=image_coverage)
+    return PdfPageText(index=index, text=text, image_coverage=image_coverage)
 
 
 def _image_coverage(page: pdfium.PdfPage) -> float:

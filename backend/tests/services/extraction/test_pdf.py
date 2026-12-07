@@ -15,7 +15,7 @@ BLACK, WHITE = 0, 255
 def test_reads_text_of_a_single_page() -> None:
     pages = extract_text_layer(make_pdf(["Invoice 2026-001"]))
 
-    assert pages == [PdfPageText(index=0, text="Invoice 2026-001")]
+    assert pages == [PdfPageText(index=0, text="Invoice 2026-001", image_coverage=0.0)]
 
 
 def test_keeps_page_order_and_numbers() -> None:
@@ -42,7 +42,7 @@ def test_keeps_text_placed_outside_the_page_box() -> None:
 def test_page_without_text_layer_gives_empty_text() -> None:
     pages = extract_text_layer(make_pdf(["Typed page", None]))
 
-    assert pages[1] == PdfPageText(index=1, text="")
+    assert pages[1] == PdfPageText(index=1, text="", image_coverage=0.0)
 
 
 def test_keeps_line_breaks_and_accents() -> None:
@@ -189,7 +189,9 @@ LETTER_WIDTH, LETTER_HEIGHT = 612, 792
 
 
 def _coverage(page: PdfPage) -> float:
-    return extract_text_layer(make_pdf([page]))[0].image_coverage
+    coverage = extract_text_layer(make_pdf([page]))[0].image_coverage
+    assert coverage is not None  # measured on every page by default
+    return coverage
 
 
 def _photo() -> Image.Image:
@@ -238,3 +240,11 @@ def test_measures_images_drawn_inside_forms(form_depth: int) -> None:
 
     assert _coverage(full_page) == pytest.approx(1.0, abs=0.01)
     assert _coverage(quarter) == pytest.approx(0.25, abs=0.01)
+
+
+def test_measures_coverage_only_on_the_pages_asked_for() -> None:
+    pdf = make_pdf(["A page with plenty of typed text on it", _photo()])
+
+    pages = extract_text_layer(pdf, measure_coverage=lambda text: not text)
+
+    assert [page.image_coverage for page in pages] == [None, pytest.approx(1.0, abs=0.01)]
