@@ -1,0 +1,97 @@
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+
+import pytest
+from pypdf import PdfWriter
+
+from app.services.extraction.errors import CorruptPdfError, EncryptedPdfError
+from app.services.extraction.pdf import PdfPageText, extract_text_layer, normalise_text
+from tests.pdf_factory import make_pdf
+
+
+def test_reads_text_of_a_single_page() -> None:
+    pages = extract_text_layer(make_pdf(["Invoice 2026-001"]))
+
+    assert pages == [PdfPageText(index=0, text="Invoice 2026-001")]
+
+
+def test_keeps_page_order_and_numbers() -> None:
+    pages = extract_text_layer(make_pdf(["First page", "Second page", "Third page"]))
+
+    assert [(page.index, page.text) for page in pages] == [
+        (0, "First page"),
+        (1, "Second page"),
+        (2, "Third page"),
+    ]
+
+
+def test_page_without_text_layer_gives_empty_text() -> None:
+    pages = extract_text_layer(make_pdf(["Typed page", None]))
+
+    assert pages[1] == PdfPageText(index=1, text="")
+
+
+def test_keeps_line_breaks_and_accents() -> None:
+    pages = extract_text_layer(make_pdf(["Facture n° 42\nCafé crème (x2) — 7,50 €"]))
+
+    assert pages[0].text == "Facture n° 42\nCafé crème (x2) — 7,50 €"
+
+
+def test_parallel_calls_are_safe() -> None:
+    # PDFium is not thread-safe: without the module lock this can crash the process.
+    documents = {f"Document {number}": make_pdf([f"Document {number}"]) for number in range(8)}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(extract_text_layer, list(documents.values()) * 10))
+
+    assert [pages[0].text for pages in results] == list(documents) * 10
+
+
+def test_normalise_text_unifies_line_endings_and_trims() -> None:
+    raw = "  Title  \r\nLine one   \rLine\x00 two\n\n"
+
+    assert normalise_text(raw) == "Title\nLine one\nLine two"
+
+
+# --- unreadable PDFs ----------------------------------------------------------
+
+
+def _encrypt(pdf: bytes, *, user_password: str, owner_password: str) -> bytes:
+    writer = PdfWriter(clone_from=BytesIO(pdf))
+    writer.encrypt(user_password=user_password, owner_password=owner_password, algorithm="RC4-128")
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def test_password_protected_pdf_is_reported() -> None:
+    locked = _encrypt(make_pdf(["Secret"]), user_password="open-me", owner_password="owner")
+
+    with pytest.raises(EncryptedPdfError, match="password-protected"):
+        extract_text_layer(locked)
+
+
+def test_owner_password_only_pdf_is_still_read() -> None:
+    # Restrictions such as "no copy" use an owner password; anyone can still open the file.
+    restricted = _encrypt(make_pdf(["Readable"]), user_password="", owner_password="owner")
+
+    assert extract_text_layer(restricted)[0].text == "Readable"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"%PDF-1.7\nthis is not a real pdf",
+        make_pdf(["Cut short"])[:120],
+        b"",
+    ],
+)
+def test_damaged_pdf_is_reported(content: bytes) -> None:
+    with pytest.raises(CorruptPdfError, match="damaged"):
+        extract_text_layer(content)
+
+
+def test_pdf_without_pages_is_reported_as_damaged() -> None:
+    # PDFium refuses to load a document with zero pages.
+    with pytest.raises(CorruptPdfError):
+        extract_text_layer(make_pdf([]))

@@ -18,6 +18,27 @@ uv export --no-dev --no-hashes --no-emit-project | grep -E '^[a-z]' | sed 's/==.
 | uvicorn | 0.55.0 | BSD-3-Clause | Yes | ASGI server |
 | pydantic-settings | 2.16.4 | MIT | Yes | Settings from environment and `.env` |
 | httpx | 0.29.0 | BSD-3-Clause | Yes | HTTP client for the Drive API |
+| pypdfium2 | 5.15.2 | BSD-3-Clause / Apache-2.0 | Yes | PDF text layer and page rendering. Bundles a PDFium build, see below |
+
+### Inside the pypdfium2 wheel
+
+pypdfium2 ships a compiled PDFium (BSD-3-Clause / Apache-2.0) together with the libraries it is built from. Their licence texts are installed with the package (`pypdfium2-*.dist-info/licenses/BUILD_LICENSES/`). All are permissive and allow closed-source commercial use, provided the notices are kept:
+
+| Library | Licence |
+|---|---|
+| FreeType | FreeType Licence (FTL), BSD-style with attribution. FreeType is also offered under GPL-2.0; the FTL option applies here |
+| libjpeg-turbo | IJG / BSD-3-Clause / zlib |
+| libpng, zlib | libpng / zlib |
+| OpenJPEG, libtiff | BSD-2-Clause / libtiff (BSD-style) |
+| Little CMS, HarfBuzz, simdutf, fast_float | MIT |
+| ICU | Unicode licence (ICU) |
+| Abseil, Highway, dragonbox | Apache-2.0 (dragonbox also Boost-1.0) |
+| Anti-Grain Geometry 2.3 | BSD-style |
+| Brotli | MIT |
+| libyuv | BSD-3-Clause |
+| LLVM libc | Apache-2.0 with LLVM Exceptions |
+
+The wheel's `musl` and `android` licence folders (libgcc, libunwind and others) apply to other platforms' builds, not to the manylinux wheel used here. The `v8_xfa` folder (V8 and its libraries) applies only to PDFium builds with JavaScript and XFA forms enabled; this build has neither.
 
 ## Runtime: transitive dependencies
 
@@ -50,7 +71,15 @@ Used for linting, type checking and tests. They are never part of the running ap
 | pytest | MIT | |
 | httpx2 | BSD-3-Clause | HTTP client behind FastAPI's `TestClient`, which Starlette now asks for instead of httpx |
 | respx | BSD-3-Clause | Mocks httpx requests in the Drive client tests |
+| pypdf | BSD-3-Clause | Builds password-protected PDFs in the extraction tests |
 | pre-commit | MIT | Installed separately, not through `uv.lock` |
+
+## Considered and rejected
+
+| Dependency | Licence | Why it is not used |
+|---|---|---|
+| PyMuPDF / pymupdf4llm | AGPL-3.0 (or paid Artifex licence) | Network copyleft: a web app built on it must publish its full source to its users, which rules out closed-source commercial use without buying a licence. pypdfium2 covers the same needs (text layer, page rendering) under permissive licences |
+| pdfplumber | MIT | Licence is fine, but it is built on pdfminer.six and uses pypdfium2 itself to render pages, so it would add a second PDF parser on top of pypdfium2 for no gain here. Slower on large documents |
 
 ## External services
 

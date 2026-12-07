@@ -8,6 +8,7 @@ dependencies = [
     "fastapi>=0.165.2",
     "httpx>=0.29.0",
     "pydantic-settings>=2.16.4",
+    "pypdfium2>=5.15.2",
     "uvicorn>=0.55.0",
 ]
 
@@ -57,7 +58,15 @@ dev = [
     # test client and asks for httpx2 instead.
     "httpx2>=2.18.0",
     "mypy>=2.4.1",
+    # Builds password-protected PDFs in tests. Not used by the app.
+    "pypdf>=7.3.0",
     "pytest>=9.2.0",
     "respx>=0.23.1",
     "ruff>=0.17.6",
 ]
+
+# pypdfium2 ships without type hints (no py.typed marker). Its objects are typed as Any;
+# the extraction module wraps them behind typed functions.
+[[tool.mypy.overrides]]
+module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true
