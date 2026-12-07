@@ -53,6 +53,22 @@ describe("readServerSentEvents", () => {
     expect(events).toEqual([{ event: "message", data: "نص" }]);
   });
 
+  it("reads a line of megabytes sent in many small chunks without slowing down", async () => {
+    // The final export arrives so: every file's text on one line. Appended to one string
+    // searched again on every chunk, these 8 MB in 1 KB chunks would take about half a
+    // minute and time out.
+    const text = "x".repeat(8_000_000);
+    const stream = `event: complete\ndata: ${text}\n\n`;
+    const chunks = Array.from({ length: Math.ceil(stream.length / 1024) }, (_, index) =>
+      stream.slice(index * 1024, (index + 1) * 1024),
+    );
+
+    const events = await readAll(chunks);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.data).toHaveLength(text.length);
+  });
+
   it("drops an event the stream ends before finishing", async () => {
     expect(await readAll(["event: file\ndata: 1\n\nevent: complete\ndata: {"])).toHaveLength(1);
   });

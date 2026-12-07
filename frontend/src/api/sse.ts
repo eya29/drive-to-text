@@ -13,7 +13,6 @@ export interface ServerSentEvent {
 
 /** The event name when a block has no `event:` field. */
 const DEFAULT_EVENT = "message";
-const LINE_BREAK = /\r\n|\r|\n/;
 
 export async function* readServerSentEvents(
   body: ReadableStream<Uint8Array>,
@@ -21,28 +20,52 @@ export async function* readServerSentEvents(
   const reader = body.getReader();
   // stream: true keeps a character split across two chunks whole (Arabic letters are 2 bytes).
   const decoder = new TextDecoder();
+  const lines = new LineSplitter();
   const block = new EventBlock();
-  let buffer = "";
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (!done) buffer += decoder.decode(value, { stream: true });
-      for (;;) {
-        const match = LINE_BREAK.exec(buffer);
-        // A "\r" at the very end may be the first half of "\r\n": wait for the next chunk,
-        // unless the stream has ended.
-        const maybeHalf = match?.[0] === "\r" && match.index === buffer.length - 1 && !done;
-        if (match === null || maybeHalf) break;
-        const line = buffer.slice(0, match.index);
-        buffer = buffer.slice(match.index + match[0].length);
+      // An unfinished last line, or event, is dropped, as the standard says.
+      if (done) return;
+      for (const line of lines.push(decoder.decode(value, { stream: true }))) {
         const event = block.addLine(line);
         if (event !== null) yield event;
       }
-      if (done) return; // an unfinished last event is dropped, as the standard says
     }
   } finally {
     // Stops the download when the caller stops early, as after the last event it needs.
     reader.cancel().catch(() => undefined);
+  }
+}
+
+/**
+ * Cuts text that arrives in chunks into lines ending in CRLF, LF or CR.
+ *
+ * The final event holds every file's text on one line, megabytes long, sent in many chunks.
+ * Each chunk is searched alone, and the unfinished line is kept as a list of pieces joined
+ * once it ends: appending to one string and searching it again would copy it whole on every
+ * chunk, which takes seconds on a large batch.
+ */
+class LineSplitter {
+  private readonly lineBreak = /\r\n|\r|\n/g;
+  private pieces: string[] = [];
+  /** The last chunk ended with "\r": a "\n" starting the next one belongs to that break. */
+  private afterCarriageReturn = false;
+
+  push(text: string): string[] {
+    const lines: string[] = [];
+    let start = this.afterCarriageReturn && text.startsWith("\n") ? 1 : 0;
+    this.afterCarriageReturn = false;
+    this.lineBreak.lastIndex = start;
+    for (let match = this.lineBreak.exec(text); match !== null; match = this.lineBreak.exec(text)) {
+      this.pieces.push(text.slice(start, match.index));
+      lines.push(this.pieces.join(""));
+      this.pieces = [];
+      start = match.index + match[0].length;
+      if (match[0] === "\r" && start === text.length) this.afterCarriageReturn = true;
+    }
+    if (start < text.length) this.pieces.push(text.slice(start));
+    return lines;
   }
 }
 
