@@ -13,7 +13,7 @@ def test_reads_values_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(_env_file=None)
 
     assert settings.drive_api_key.get_secret_value() == "test-key"
-    assert settings.max_file_size_bytes == 10 * 1024 * 1024
+    assert settings.max_file_size_bytes == 10_000_000
 
 
 def test_missing_api_key_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

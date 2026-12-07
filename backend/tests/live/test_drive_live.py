@@ -13,8 +13,8 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
-from app.services.drive.client import DriveClient
-from app.services.drive.models import SupportedMimeType
+from app.services.drive.client import DEFAULT_MAX_FILE_SIZE_MB, DriveClient
+from app.services.drive.models import BYTES_PER_MB, SupportedMimeType
 from app.services.drive.url_parser import parse_folder_url
 
 pytestmark = [
@@ -47,7 +47,7 @@ async def test_lists_and_downloads_from_real_folder(drive: DriveClient) -> None:
     assert listing.files, "the test folder should contain at least one PDF or image"
     smallest = min(listing.files, key=lambda drive_file: drive_file.size_bytes)
     metadata = await drive.get_file(smallest.id, resource_key=smallest.resource_key)
-    content = await drive.download(metadata, max_bytes=25 * 1024 * 1024)
+    content = await drive.download(metadata, max_bytes=DEFAULT_MAX_FILE_SIZE_MB * BYTES_PER_MB)
 
     assert len(content) == smallest.size_bytes
     assert content.startswith(MAGIC_BYTES[smallest.mime_type])

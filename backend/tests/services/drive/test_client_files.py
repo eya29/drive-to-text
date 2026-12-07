@@ -121,12 +121,19 @@ async def test_download_returns_content(respx_mock: respx.MockRouter, drive: Dri
 async def test_download_refuses_large_file_before_requesting_it(
     respx_mock: respx.MockRouter, drive: DriveClient
 ) -> None:
-    big_file = PDF_FILE.model_copy(update={"size_bytes": 30 * 1024 * 1024})
+    big_file = PDF_FILE.model_copy(update={"size_bytes": 30_000_000})
 
     with pytest.raises(FileTooLargeError, match=r"30\.0 MB, above the 25\.0 MB limit"):
-        await drive.download(big_file, max_bytes=25 * 1024 * 1024)
+        await drive.download(big_file, max_bytes=25_000_000)
 
     assert not respx_mock.calls
+
+
+def test_too_large_message_uses_the_megabytes_the_page_shows() -> None:
+    # The page lists 26,500,000 bytes as 26.5 MB: the refusal must say the same.
+    error = FileTooLargeError(max_bytes=25_000_000, size_bytes=26_500_000)
+
+    assert str(error) == "This file is 26.5 MB, above the 25.0 MB limit."
 
 
 async def test_download_stops_when_content_exceeds_limit(

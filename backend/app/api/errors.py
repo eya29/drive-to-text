@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.services.batch.errors import BatchError
+from app.services.drive.client import RETRY_AFTER_HEADER
 from app.services.drive.errors import (
     DriveAccessDeniedError,
     DriveConfigurationError,
@@ -80,7 +81,7 @@ async def _error_response(_request: Request, error: Exception) -> JSONResponse:
     headers = {}
     if isinstance(error, RetryableDriveError) and error.retry_after_seconds is not None:
         # Passes Google's own wait time on, so the browser knows when to try again.
-        headers["Retry-After"] = str(retry_after_header(error.retry_after_seconds))
+        headers[RETRY_AFTER_HEADER] = str(retry_after_header(error.retry_after_seconds))
     return JSONResponse(
         status_code=status_for(error), content={"detail": str(error)}, headers=headers
     )

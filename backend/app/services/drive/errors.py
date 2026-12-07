@@ -4,6 +4,8 @@ Every message is written for the end user: it says what went wrong and how to fi
 The API layer shows `str(error)` as is.
 """
 
+from app.services.drive.models import BYTES_PER_MB
+
 
 class DriveError(Exception):
     """Base class for every Drive error."""
@@ -168,7 +170,7 @@ class FileTooLargeError(DriveError):
 
 
 def _format_megabytes(size_bytes: int) -> str:
-    return f"{size_bytes / (1024 * 1024):.1f} MB"
+    return f"{size_bytes / BYTES_PER_MB:.1f} MB"
 
 
 class UnexpectedDriveResponseError(DriveError):

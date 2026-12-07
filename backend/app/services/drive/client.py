@@ -40,6 +40,11 @@ METADATA_FIELDS = f"{ITEM_FIELDS},trashed"
 PAGE_SIZE = 1000  # Maximum allowed by the Drive API.
 MAX_PAGES = 50  # 50,000 files: far beyond a POC folder, but stops a runaway pagination loop.
 
+# Long enough for a slow page of a large listing, short enough that a stuck request fails.
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
+# Drive files can be gigabytes; a POC reads documents and photos, which stay well under this.
+DEFAULT_MAX_FILE_SIZE_MB = 25
+
 # Retries apply to rate limits, 5xx answers and network failures: errors that usually go away.
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_BACKOFF_SECONDS = 0.5
@@ -47,6 +52,9 @@ MAX_RETRY_DELAY_SECONDS = 10.0
 
 API_KEY_HEADER = "X-Goog-Api-Key"
 RESOURCE_KEYS_HEADER = "X-Goog-Drive-Resource-Keys"
+RETRY_AFTER_HEADER = "Retry-After"
+# Google answers a missing or malformed key with a plain 400 whose only clue is its message.
+API_KEY_MESSAGE_HINT = "api key"
 
 # Reasons Google puts in error responses (both the legacy `errors[].reason` and the newer
 # `details[].reason` formats), grouped by what the user or operator should do about them.
@@ -323,7 +331,7 @@ def _error_for(response: httpx.Response, not_found_error: DriveError) -> DriveEr
         return DriveQuotaExceededError()
     if reasons & CONFIGURATION_REASONS or status == httpx.codes.UNAUTHORIZED:
         return DriveConfigurationError()
-    if status == httpx.codes.BAD_REQUEST and "api key" in message.lower():
+    if status == httpx.codes.BAD_REQUEST and API_KEY_MESSAGE_HINT in message.lower():
         return DriveConfigurationError()
     if status == httpx.codes.NOT_FOUND:
         return not_found_error
@@ -354,5 +362,5 @@ def _error_details(response: httpx.Response) -> tuple[set[str], str]:
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
     # Only the delay-in-seconds form is used; the HTTP-date form falls back to normal backoff.
-    value = response.headers.get("Retry-After", "")
+    value = response.headers.get(RETRY_AFTER_HEADER, "")
     return float(value) if value.isdigit() else None
