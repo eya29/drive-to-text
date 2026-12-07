@@ -7,6 +7,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 
 from app.services.extraction.errors import CorruptPdfError, EncryptedPdfError
+from app.services.extraction.text import normalise_text
 
 # PDFium is not thread-safe. Files are processed in worker threads, so every call into
 # PDFium, in this module and any other, must hold this lock.
@@ -15,15 +16,6 @@ PDFIUM_LOCK = threading.Lock()
 # Opening fails with one of these when the file is protected rather than damaged: a missing
 # password, or a security handler PDFium doesn't support (certificate encryption, for example).
 PROTECTED_PDF_ERROR_CODES = frozenset({pdfium_c.FPDF_ERR_PASSWORD, pdfium_c.FPDF_ERR_SECURITY})
-
-# PDFium replaces a hyphen at the end of a line, and the line break after it, with a marker:
-# U+FFFE from get_text_range, U+0002 from older text APIs. The hyphen and line break are put
-# back, so the text reads as it is printed.
-LINE_END_HYPHEN_MARKERS = ("￾", "\x02")
-LINE_END_HYPHEN = "-\n"
-# Control characters carry no text. Tab and line feed are kept; carriage returns are turned
-# into line feeds before this table is applied.
-CONTROL_CHARACTERS = dict.fromkeys([*range(0x00, 0x09), *range(0x0B, 0x20), 0x7F])
 
 
 @dataclass(frozen=True)
@@ -76,16 +68,3 @@ def _read_page(document: pdfium.PdfDocument, index: int) -> PdfPageText:
     except pdfium.PdfiumError as error:
         raise CorruptPdfError() from error
     return PdfPageText(index=index, text=normalise_text(raw_text))
-
-
-def normalise_text(text: str) -> str:
-    """Clean PDFium's raw text for display.
-
-    Unifies line endings, restores hyphens at line ends, removes control characters and
-    trailing spaces.
-    """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    for marker in LINE_END_HYPHEN_MARKERS:
-        text = text.replace(marker, LINE_END_HYPHEN)
-    text = text.translate(CONTROL_CHARACTERS)
-    return "\n".join(line.rstrip() for line in text.split("\n")).strip()
