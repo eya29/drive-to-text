@@ -1,38 +1,24 @@
 """The real Tesseract on images drawn in code, in English, French and Arabic.
 
 OCR output can vary slightly between Tesseract versions, so the tests look for keywords
-instead of comparing the whole text. They are skipped on a machine without Tesseract or a
-test font, but never in CI, which installs both.
+instead of comparing the whole text.
 """
 
-import os
-import shutil
-
 import pytest
-from PIL import Image, features
+from PIL import Image
 
 from app.services.extraction.images import load_image
 from app.services.extraction.ocr import OcrLanguage
-from app.services.extraction.tesseract import TESSERACT_COMMAND, TesseractOcrEngine
+from app.services.extraction.tesseract import TesseractOcrEngine
 from tests.image_factory import (
     EXIF_ORIENTATION_TAG,
     EXIF_ROTATE_90_CLOCKWISE,
     encode,
-    find_font,
     text_image,
 )
+from tests.ocr_support import requires_tesseract, requires_text_shaping
 
-IN_CI = bool(os.environ.get("CI"))
-
-pytestmark = pytest.mark.skipif(
-    not IN_CI and (shutil.which(TESSERACT_COMMAND) is None or find_font() is None),
-    reason="needs Tesseract and a test font (always run in CI)",
-)
-# Drawing Arabic needs text shaping (Raqm with FriBiDi): joined letters, right to left.
-requires_text_shaping = pytest.mark.skipif(
-    not IN_CI and not features.check("raqm"),
-    reason="needs Pillow text shaping to draw Arabic (always run in CI)",
-)
+pytestmark = requires_tesseract
 
 
 @pytest.fixture
