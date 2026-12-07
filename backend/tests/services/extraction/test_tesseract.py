@@ -126,6 +126,28 @@ def test_reports_missing_language_pack_as_unavailable() -> None:
         TesseractOcrEngine(run=runner).recognise(_page(), [ARABIC])
 
 
+def test_reports_a_missing_pack_even_when_tesseract_carries_on_with_the_others() -> None:
+    # Tesseract reads with the packs it could load and exits with 0: the text is unreliable.
+    runner = FakeRunner(
+        returncode=0,
+        stdout=b"sul SJ So le VII",
+        stderr=b"Error opening data file ara.traineddata\nFailed loading language 'ara'\n",
+    )
+
+    with pytest.raises(OcrUnavailableError, match="language data for ara is missing"):
+        TesseractOcrEngine(run=runner).recognise(_page(), [ARABIC, FRENCH])
+
+
+def test_names_every_missing_pack() -> None:
+    runner = FakeRunner(
+        returncode=0,
+        stderr=b"Failed loading language 'ara'\nFailed loading language 'fra'\n",
+    )
+
+    with pytest.raises(OcrUnavailableError, match="language data for ara, fra is missing"):
+        TesseractOcrEngine(run=runner).recognise(_page(), [ARABIC, FRENCH, ENGLISH])
+
+
 def test_stops_after_the_timeout() -> None:
     runner = FakeRunner(error=subprocess.TimeoutExpired("tesseract", 30))
 

@@ -6,6 +6,7 @@ the command and process runner are injected instead of set as global state.
 """
 
 import os
+import re
 import subprocess
 from collections.abc import Callable, Sequence
 from io import BytesIO
@@ -29,7 +30,9 @@ PNG_COMPRESS_LEVEL = 1
 # Tesseract starts one OpenMP thread per CPU core for each image. Images are recognised
 # several at a time, so those threads would fight over the same cores and slow every job.
 SINGLE_THREAD_ENV = {"OMP_THREAD_LIMIT": "1"}
-MISSING_LANGUAGE_MARKER = b"Failed loading language"
+# Printed once for each language pack Tesseract can't load. When other requested languages
+# do load, it carries on without the missing ones and still exits with 0.
+MISSING_LANGUAGE_PATTERN = re.compile(rb"Failed loading language '([^']+)'")
 
 CommandRunner = Callable[[Sequence[str], bytes, float], subprocess.CompletedProcess[bytes]]
 
@@ -68,9 +71,12 @@ class TesseractOcrEngine:
         # dict.fromkeys drops repeated languages and keeps the order: Tesseract favours the first.
         language_list = LANGUAGE_SEPARATOR.join(dict.fromkeys(languages))
         result = self._run([self._command, STDIN, STDOUT, "-l", language_list], _to_png(image))
+        # Checked even on success: text read without one of the requested languages (Arabic
+        # read as French, say) is garbage that would otherwise be reported as done.
+        missing = [_decode(name) for name in MISSING_LANGUAGE_PATTERN.findall(result.stderr)]
+        if missing:
+            raise _missing_languages_error(missing)
         if result.returncode != 0:
-            if MISSING_LANGUAGE_MARKER in result.stderr:
-                raise OcrUnavailableError(f"the language data for {language_list} is missing")
             raise OcrFailedError(_decode(result.stderr))
         return normalise_text(_decode(result.stdout))
 
@@ -86,8 +92,7 @@ class TesseractOcrEngine:
         installed = {line.strip() for line in _decode(result.stdout).splitlines()[1:]}
         missing = [language for language in dict.fromkeys(languages) if language not in installed]
         if missing:
-            names = ", ".join(missing)
-            raise OcrUnavailableError(f"the language data for {names} is missing")
+            raise _missing_languages_error(missing)
 
     def _run(self, args: Sequence[str], stdin: bytes) -> subprocess.CompletedProcess[bytes]:
         try:
@@ -98,6 +103,10 @@ class TesseractOcrEngine:
             raise OcrUnavailableError("Tesseract could not be started") from error
         except subprocess.TimeoutExpired as error:
             raise OcrTimeoutError(self._timeout_seconds) from error
+
+
+def _missing_languages_error(names: Sequence[str]) -> OcrUnavailableError:
+    return OcrUnavailableError(f"the language data for {', '.join(names)} is missing")
 
 
 def _to_png(image: Image.Image) -> bytes:
