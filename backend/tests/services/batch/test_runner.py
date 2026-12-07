@@ -8,7 +8,12 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from app.services.batch.errors import EmptyBatchError, NoLanguageSelectedError, TooManyFilesError
+from app.services.batch.errors import (
+    EmptyBatchError,
+    InvalidSelectionError,
+    NoLanguageSelectedError,
+    TooManyFilesError,
+)
 from app.services.batch.models import FileRequest, FileStatus, FileUpdate
 from app.services.batch.runner import BatchRunner
 from app.services.drive.errors import DriveError, FileNotAccessibleError, FileTooLargeError
@@ -288,6 +293,37 @@ def test_files_selected_twice_count_once_towards_the_limit(
     files = _requests(2)
 
     runner.run([*files, *files], LANGUAGES)  # does not raise
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        pytest.param(FileRequest(id="1FileId\nFAKE LOG LINE: admin"), id="line-break"),
+        pytest.param(FileRequest(id="../about"), id="path"),
+        pytest.param(FileRequest(id="short"), id="too-short"),
+        pytest.param(FileRequest(id="A" * 101), id="too-long"),
+        pytest.param(FileRequest(id=_file_id(1), resource_key="0-key\r\nX-Evil: 1"), id="key"),
+        pytest.param(FileRequest(id=_file_id(1), resource_key=""), id="empty-key"),
+    ],
+)
+def test_a_malformed_file_id_or_key_refuses_the_batch_before_any_work(
+    runner: BatchRunner, source: FakeSource, request_: FileRequest
+) -> None:
+    files = [FileRequest(id=_file_id(0)), request_]
+
+    with pytest.raises(InvalidSelectionError) as raised:
+        runner.run(files, LANGUAGES)
+
+    assert request_.id not in str(raised.value)
+    assert source.resource_keys == {}
+
+
+async def test_a_resource_key_from_drive_is_accepted(runner: BatchRunner) -> None:
+    file = FileRequest(id=_file_id(1), resource_key="0-AbCd_Ef-12")
+
+    final = _final(await _collect(runner, [file]))
+
+    assert final[file.id].status is FileStatus.DONE
 
 
 def test_a_batch_without_an_ocr_language_is_refused(runner: BatchRunner) -> None:

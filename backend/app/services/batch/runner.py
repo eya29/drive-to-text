@@ -6,11 +6,13 @@ event loop; reading runs in worker threads, as PDF parsing and OCR are blocking.
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncGenerator, Callable, Sequence
 from typing import Protocol
 
 from app.services.batch.errors import (
     EmptyBatchError,
+    InvalidSelectionError,
     NoLanguageSelectedError,
     TooManyFilesError,
     UnexpectedFileError,
@@ -18,6 +20,7 @@ from app.services.batch.errors import (
 from app.services.batch.models import FileRequest, FileStatus, FileUpdate
 from app.services.drive.errors import DriveError
 from app.services.drive.models import DriveFile
+from app.services.drive.url_parser import DRIVE_ID_PATTERN
 from app.services.extraction.errors import ExtractionError, OcrFailedError
 from app.services.extraction.models import ExtractionResult
 from app.services.extraction.ocr import OcrLanguage
@@ -28,6 +31,8 @@ logger = logging.getLogger(__name__)
 MAX_CONCURRENT_FILES = 4
 # A batch is shown on one page and returned as one JSON export.
 MAX_FILES_PER_BATCH = 100
+# Resource keys use the same characters as Drive IDs; they go into a request header.
+RESOURCE_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 
 
 class FileSource(Protocol):
@@ -73,9 +78,13 @@ class BatchRunner:
         DONE or FAILED updates in the order they happen. Each file ends with exactly one DONE
         or FAILED update. A file selected twice is processed once.
 
-        Raises EmptyBatchError, TooManyFilesError or NoLanguageSelectedError here, before any
-        file is touched. Closing the iterator early stops the files still in progress.
+        Raises EmptyBatchError, InvalidSelectionError, TooManyFilesError or
+        NoLanguageSelectedError here, before any file is touched. Closing the iterator early
+        stops the files still in progress.
         """
+        # IDs come from the browser: checked before they reach a log line or an update.
+        if not all(_is_valid_request(file) for file in files):
+            raise InvalidSelectionError()
         unique_files = list({file.id: file for file in files}.values())
         if not unique_files:
             raise EmptyBatchError()
@@ -139,6 +148,14 @@ class BatchRunner:
             emit(_failed(request.id, name, str(UnexpectedFileError())))
         else:
             emit(FileUpdate(file_id=request.id, status=FileStatus.DONE, name=name, result=result))
+
+
+def _is_valid_request(request: FileRequest) -> bool:
+    if not DRIVE_ID_PATTERN.fullmatch(request.id):
+        return False
+    return request.resource_key is None or bool(
+        RESOURCE_KEY_PATTERN.fullmatch(request.resource_key)
+    )
 
 
 def _failed(file_id: str, name: str | None, error: str) -> FileUpdate:

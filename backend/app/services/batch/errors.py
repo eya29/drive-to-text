@@ -25,6 +25,20 @@ class TooManyFilesError(BatchError):
         self.selected = selected
 
 
+class InvalidSelectionError(BatchError):
+    """A selected file's ID or resource key is not shaped like Drive's.
+
+    The browser sent something no Drive listing returns. The message never repeats the value:
+    it can be anything, of any length.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The selection contains a file that is not from this folder. Reload the folder, "
+            "select the files again and try again."
+        )
+
+
 class NoLanguageSelectedError(BatchError):
     def __init__(self) -> None:
         super().__init__(
