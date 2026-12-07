@@ -82,5 +82,13 @@ jobs:
         run: uv run ruff format --check .
       - name: mypy
         run: uv run mypy
+      # The OCR tests run the real Tesseract with the three languages the app supports.
+      # DejaVu fonts and FriBiDi let the tests draw the Arabic text they recognise.
+      - name: Install Tesseract (eng, fra, ara)
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra tesseract-ocr-ara \
+            fonts-dejavu-core libfribidi0
       - name: pytest
         run: uv run pytest

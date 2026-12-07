@@ -19,6 +19,7 @@ uv export --no-dev --no-hashes --no-emit-project | grep -E '^[a-z]' | sed 's/==.
 | pydantic-settings | 2.16.4 | MIT | Yes | Settings from environment and `.env` |
 | httpx | 0.29.0 | BSD-3-Clause | Yes | HTTP client for the Drive API |
 | pypdfium2 | 5.15.2 | BSD-3-Clause / Apache-2.0 | Yes | PDF text layer and page rendering. Bundles a PDFium build, see below |
+| pillow | 13.0.0 | MIT-CMU | Yes | Decodes PNG and JPEG files and prepares them for OCR. Bundles image libraries, see below |
 
 ### Inside the pypdfium2 wheel
 
@@ -39,6 +40,39 @@ pypdfium2 ships a compiled PDFium (BSD-3-Clause / Apache-2.0) together with the 
 | LLVM libc | Apache-2.0 with LLVM Exceptions |
 
 The table covers the wheels this project uses: manylinux (the Docker image and CI) and Windows (checked on a development install). The wheel's `musl` and `android` licence folders (libgcc, libunwind and others) apply to other platforms' builds. The `v8_xfa` folder (V8 and its libraries) applies only to PDFium builds with JavaScript and XFA forms enabled; this build has neither.
+
+### Inside the Pillow wheel
+
+Pillow's wheels ship compiled image libraries. Their licence texts are installed with the package (`pillow-*.dist-info/licenses/LICENSE`), and all are permissive:
+
+| Library | Licence |
+|---|---|
+| libjpeg-turbo | IJG / BSD-3-Clause / zlib |
+| libpng, zlib-ng | libpng / zlib |
+| libtiff | libtiff (BSD-style) |
+| libwebp | BSD-3-Clause |
+| libavif, with dav1d and libyuv | BSD-2-Clause / BSD-3-Clause |
+| OpenJPEG | BSD-2-Clause |
+| FreeType | FreeType Licence (FTL). The GPL-2.0 alternative does not apply |
+| HarfBuzz, raqm, Little CMS, Brotli | MIT |
+| xz (liblzma) | 0BSD |
+| libxcb (Linux wheels, screen capture only) | MIT (X11) |
+
+Two copyleft libraries appear in Pillow's SBOM (`pillow-*.dist-info/sboms/`) but are **not shipped** in the wheels:
+- **libimagequant** (GPL-3.0) is not compiled in; `PIL.features.check("libimagequant")` returns `False`.
+- **FriBiDi** (LGPL-2.1) is not bundled. Pillow loads a copy already installed on the system, at run time, only to draw right-to-left text. The app never draws text; only the tests do, to build Arabic test images.
+
+## Runtime: system programs
+
+Installed with the operating system's package manager, not through `uv.lock`. The app runs Tesseract as a separate program and exchanges data through pipes; it does not link to it.
+
+| Program | Licence | Commercial use | Note |
+|---|---|---|---|
+| Tesseract OCR 5 | Apache-2.0 | Yes | Text recognition for images and scanned pages. Keep its licence notice when redistributed |
+| Tesseract language data (`eng`, `fra`, `ara`) | Apache-2.0 | Yes | Trained models from the `tessdata` repositories |
+| Leptonica | BSD-2-Clause | Yes | Image library Tesseract is built on |
+
+The system libraries that come with Tesseract in the Docker image are reviewed with the image itself.
 
 ## Runtime: transitive dependencies
 
@@ -79,6 +113,7 @@ Used for linting, type checking and tests. They are never part of the running ap
 | Dependency | Licence | Why it is not used |
 |---|---|---|
 | PyMuPDF / pymupdf4llm | AGPL-3.0 (or paid Artifex licence) | Network copyleft: a web app built on it must publish its full source to its users, which rules out closed-source commercial use without buying a licence. pypdfium2 covers the same needs (text layer, page rendering) under permissive licences |
+| pytesseract | Apache-2.0 | Licence is fine, but not needed. Calling Tesseract directly passes the image through a pipe instead of temporary files, and keeps the command path injectable instead of a module-level global |
 | pdfplumber | MIT | Licence is fine, but it is built on pdfminer.six and uses pypdfium2 itself to render pages, so it would add a second PDF parser on top of pypdfium2 for no gain here. Slower on large documents |
 
 ## External services

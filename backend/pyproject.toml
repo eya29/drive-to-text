@@ -7,6 +7,7 @@ license = "MIT"
 dependencies = [
     "fastapi>=0.165.2",
     "httpx>=0.29.0",
+    "pillow>=13.0.0",
     "pydantic-settings>=2.16.4",
     "pypdfium2>=5.15.2",
     "uvicorn>=0.55.0",
