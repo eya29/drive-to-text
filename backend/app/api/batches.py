@@ -28,7 +28,7 @@ JSON_ERROR = {
 
 @dataclass(frozen=True)
 class StartedBatch:
-    languages: list[OcrLanguage]
+    languages: tuple[OcrLanguage, ...]
     updates: AsyncGenerator[FileUpdate]
 
 
@@ -39,7 +39,7 @@ async def start_batch(body: BatchRequest, services: ServicesDep) -> StartedBatch
     too many files, no language) gets a normal error answer instead of a broken stream.
     """
     files = [FileRequest(id=file.id, resource_key=file.resource_key) for file in body.files]
-    return StartedBatch(body.languages, services.batches.run(files, body.languages))
+    return StartedBatch(tuple(body.languages), services.batches.run(files, body.languages))
 
 
 @router.post(

@@ -29,6 +29,8 @@ DEFAULT_LANGUAGES = (OcrLanguage.ARABIC, OcrLanguage.FRENCH, OcrLanguage.ENGLISH
 class ErrorResponse(BaseModel):
     """Every error answer: a message written for the user."""
 
+    model_config = ConfigDict(frozen=True)
+
     detail: str
 
 

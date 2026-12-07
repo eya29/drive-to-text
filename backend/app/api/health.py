@@ -10,7 +10,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Literal
 
 from fastapi import APIRouter, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.api.dependencies import ServicesDep
 
@@ -23,6 +23,8 @@ UNKNOWN_VERSION = "unknown"
 
 
 class HealthResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     status: Literal["ok"]
     version: str
 
@@ -46,6 +48,8 @@ def get_health() -> HealthResponse:
 
 
 class ReadinessResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     status: Literal["ready", "unavailable"]
     detail: str | None = None  # why it is unavailable, for the operator
 
