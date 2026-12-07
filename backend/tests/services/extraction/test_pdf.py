@@ -242,6 +242,17 @@ def test_measures_images_drawn_inside_forms(form_depth: int) -> None:
     assert _coverage(quarter) == pytest.approx(0.25, abs=0.01)
 
 
+def test_page_with_no_visible_area_has_no_coverage() -> None:
+    # A crop box outside the media box leaves nothing visible: PDFium reports an empty box.
+    pdf = make_pdf([_photo()])
+    outside = pdf.replace(
+        b"/MediaBox [0 0 612 792]", b"/MediaBox [0 0 612 792] /CropBox [1000 1000 1100 1100]"
+    )
+    assert outside != pdf
+
+    assert extract_text_layer(outside)[0].image_coverage == 0.0
+
+
 def test_measures_coverage_only_on_the_pages_asked_for() -> None:
     pdf = make_pdf(["A page with plenty of typed text on it", _photo()])
 
