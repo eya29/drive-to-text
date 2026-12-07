@@ -151,6 +151,16 @@ describe("the file list", () => {
     expect(screen.getByText("1 file selected")).toBeInTheDocument(); // the PDF stays selected
   });
 
+  it("says when selected files are hidden by the filter, since they are read too", async () => {
+    const { api, user } = await openFolder();
+
+    await user.click(screen.getByRole("button", { name: /pdf/i }));
+    expect(screen.getByText(/1 not shown by the filter/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /extract text/i }));
+    expect(api.batches[0]?.files).toEqual([INVOICE, SCAN]);
+  });
+
   it("needs at least one OCR language", async () => {
     const { user } = await openFolder();
 

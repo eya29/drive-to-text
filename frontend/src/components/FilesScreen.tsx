@@ -52,6 +52,9 @@ export function FilesScreen({
   );
   const chosen = listing.files.filter((file) => selected.has(file.id));
   const totalBytes = chosen.reduce((sum, file) => sum + file.size_bytes, 0);
+  // The filter only changes what is shown: files it hides stay selected and are read too,
+  // so the summary says how many of those there are.
+  const hiddenCount = chosen.filter((file) => !matchesFilter(file, filter)).length;
   const blocker =
     chosen.length === 0 ? NO_FILE_MESSAGE : languages.length === 0 ? NO_LANGUAGE_MESSAGE : null;
 
@@ -121,7 +124,10 @@ export function FilesScreen({
           <div className="selection-bar__inner">
             <div className="selection-bar__count" aria-live="polite">
               <strong>{formatCount(chosen.length, "file")} selected</strong>
-              <span>{formatBytes(totalBytes)} in total</span>
+              <span>
+                {formatBytes(totalBytes)} in total
+                {hiddenCount > 0 && ` · ${String(hiddenCount)} not shown by the filter`}
+              </span>
             </div>
             <div className="selection-bar__end">
               <fieldset className="languages">
