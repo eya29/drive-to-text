@@ -125,6 +125,7 @@ Used for linting, type checking and tests. They are never part of the running ap
 | pre-commit | MIT | Installed separately, not through `uv.lock` |
 | vite, @vitejs/plugin-react | MIT | Development server and production build |
 | typescript | Apache-2.0 | Type checking |
+| @types/react, @types/react-dom | MIT | Type definitions for React, read only by the type checker |
 | vitest, jsdom | MIT | Frontend tests, in a simulated browser page |
 | @testing-library/react, @testing-library/user-event, @testing-library/jest-dom | MIT | Drive the interface in tests as a user would |
 | eslint, @eslint/js, typescript-eslint, eslint-plugin-react-hooks, globals | MIT | Frontend linting |
