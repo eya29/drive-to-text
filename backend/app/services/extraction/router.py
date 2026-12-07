@@ -4,13 +4,14 @@ The decision comes from the file's content (its first bytes), never from its nam
 type Drive reports: a renamed file can't reach the wrong extractor.
 """
 
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 
 from app.services.extraction.errors import UnsupportedFileError
 from app.services.extraction.images import MAX_IMAGE_PIXELS, load_image
 from app.services.extraction.models import ExtractionMethod, ExtractionResult, PageText
 from app.services.extraction.ocr import OcrEngine, OcrLanguage
-from app.services.extraction.pdf import PdfPageText, extract_text_layer, render_page
+from app.services.extraction.pdf import PdfReader
 from app.services.extraction.sniff import FileKind, detect_file_kind
 
 # A page with fewer visible characters than this has no real text layer: a scan, perhaps
@@ -26,6 +27,12 @@ SCAN_OVERLAY_MAX_CHARS = 200
 OCR_DPI = 300
 # OCR takes about a second per page: a long scanned PDF must not hold a worker for minutes.
 MAX_OCR_PAGES = 30
+# Reading a text layer takes milliseconds per page, but a PDF with tens of thousands of pages
+# would still hold a worker and fill the results with text no one reads in this app.
+MAX_PDF_PAGES = 500
+# Time budget for one PDF. Checked between pages, so a page already started (one OCR call,
+# itself limited by Tesseract's own timeout) can finish past it, and the pages read are kept.
+MAX_SECONDS_PER_PDF = 120.0
 
 NO_TEXT_WARNING = (
     "No text was found in this file. If it does contain text, check that the scan is sharp "
@@ -37,6 +44,7 @@ class ExtractionRouter:
     """Reads a file's text with the right extractor for its content.
 
     Blocking and CPU-bound: call `extract` from a worker thread, not from the event loop.
+    `clock` returns seconds (time.monotonic by default); tests pass a fake one.
     """
 
     def __init__(
@@ -46,15 +54,25 @@ class ExtractionRouter:
         ocr_dpi: int = OCR_DPI,
         scanned_page_min_chars: int = SCANNED_PAGE_MIN_CHARS,
         max_ocr_pages: int = MAX_OCR_PAGES,
+        max_pdf_pages: int = MAX_PDF_PAGES,
         max_image_pixels: int = MAX_IMAGE_PIXELS,
+        time_limit_seconds: float = MAX_SECONDS_PER_PDF,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if max_ocr_pages < 1:
             raise ValueError("max_ocr_pages must be at least 1")
+        if max_pdf_pages < 1:
+            raise ValueError("max_pdf_pages must be at least 1")
+        if time_limit_seconds <= 0:
+            raise ValueError("time_limit_seconds must be positive")
         self._ocr = ocr
         self._ocr_dpi = ocr_dpi
         self._scanned_page_min_chars = scanned_page_min_chars
         self._max_ocr_pages = max_ocr_pages
+        self._max_pdf_pages = max_pdf_pages
         self._max_image_pixels = max_image_pixels
+        self._time_limit_seconds = time_limit_seconds
+        self._clock = clock
 
     def extract(self, content: bytes, languages: Sequence[OcrLanguage]) -> ExtractionResult:
         """Return the text of every page and how it was read.
@@ -80,40 +98,72 @@ class ExtractionRouter:
     def _read_pdf(
         self, content: bytes, languages: Sequence[OcrLanguage]
     ) -> tuple[list[PageText], list[str]]:
-        """Read each page from its text layer, or with OCR when it has none (a scanned page)."""
+        """Read each page from its text layer, or with OCR when it has none (a scanned page).
+
+        Stops at the time limit and keeps the pages already read.
+        """
+        deadline = self._clock() + self._time_limit_seconds
         pages: list[PageText] = []
+        warnings: list[str] = []
         skipped: list[int] = []
         ocr_pages = 0
-        for page in extract_text_layer(content, measure_coverage=self._may_be_watermarked_scan):
-            if not self._needs_ocr(page):
-                pages.append(
-                    PageText(index=page.index, method=ExtractionMethod.PDF_PARSER, text=page.text)
-                )
-            elif ocr_pages < self._max_ocr_pages:
-                ocr_pages += 1
-                text = self._ocr_page(content, page.index, languages)
-                pages.append(PageText(index=page.index, method=ExtractionMethod.OCR, text=text))
-            else:
-                skipped.append(page.index)
-        warnings = [self._skipped_pages_warning(skipped)] if skipped else []
+        with PdfReader(content) as pdf:
+            if pdf.page_count > self._max_pdf_pages:
+                warnings.append(self._page_cap_warning(pdf.page_count))
+            page_count = min(pdf.page_count, self._max_pdf_pages)
+            for index in range(page_count):
+                # The first page is always read, even when opening the file used up the time:
+                # a result always has at least one page.
+                if index > 0 and self._clock() >= deadline:
+                    warnings.append(self._time_limit_warning(index, page_count))
+                    break
+                text = pdf.page_text(index)
+                if not self._needs_ocr(pdf, index, text):
+                    pages.append(
+                        PageText(index=index, method=ExtractionMethod.PDF_PARSER, text=text)
+                    )
+                elif ocr_pages < self._max_ocr_pages:
+                    ocr_pages += 1
+                    text = self._ocr_page(pdf, index, languages)
+                    pages.append(PageText(index=index, method=ExtractionMethod.OCR, text=text))
+                else:
+                    skipped.append(index)
+        if skipped:
+            warnings.append(self._skipped_pages_warning(skipped))
         return pages, warnings
 
-    def _needs_ocr(self, page: PdfPageText) -> bool:
+    def _needs_ocr(self, pdf: PdfReader, index: int, text: str) -> bool:
         """True for a page with no real text layer: a scanned or blank page."""
-        if _visible_chars(page.text) < self._scanned_page_min_chars:
+        visible_chars = _visible_chars(text)
+        if visible_chars < self._scanned_page_min_chars:
             return True
-        coverage = page.image_coverage
-        return self._may_be_watermarked_scan(page.text) and (
-            coverage is not None and coverage >= SCAN_IMAGE_MIN_COVERAGE
+        if visible_chars >= SCAN_OVERLAY_MAX_CHARS:
+            return False
+        # Short text: maybe a scan with a line added on top. Only then is the coverage worth
+        # measuring, as it is slow on drawings made of many shapes.
+        return pdf.image_coverage(index) >= SCAN_IMAGE_MIN_COVERAGE
+
+    def _ocr_page(self, pdf: PdfReader, index: int, languages: Sequence[OcrLanguage]) -> str:
+        image = pdf.render_page(index, dpi=self._ocr_dpi, max_pixels=self._max_image_pixels)
+        return self._ocr.recognise(image, languages)
+
+    def _page_cap_warning(self, page_count: int) -> str:
+        return (
+            f"This PDF has {page_count} pages: only the first {self._max_pdf_pages} were read. "
+            "Split the PDF into smaller files to read the rest."
         )
 
-    def _may_be_watermarked_scan(self, text: str) -> bool:
-        """True when the page's text is too short to rule out a scan with a line added on top."""
-        return self._scanned_page_min_chars <= _visible_chars(text) < SCAN_OVERLAY_MAX_CHARS
-
-    def _ocr_page(self, content: bytes, index: int, languages: Sequence[OcrLanguage]) -> str:
-        image = render_page(content, index, dpi=self._ocr_dpi, max_pixels=self._max_image_pixels)
-        return self._ocr.recognise(image, languages)
+    def _time_limit_warning(self, first_unread: int, page_count: int) -> str:
+        first_page, last_page = first_unread + 1, page_count
+        unread = (
+            f"page {first_page} was"
+            if first_page == last_page
+            else f"pages {first_page} to {last_page} were"
+        )
+        return (
+            f"Reading stopped at the {self._time_limit_seconds:g}-second limit for one PDF: "
+            f"{unread} not read. Split the PDF into smaller files to read them."
+        )
 
     def _skipped_pages_warning(self, skipped: Sequence[int]) -> str:
         first_page = skipped[0] + 1

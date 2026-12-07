@@ -1,6 +1,6 @@
 """ExtractionRouter with a fake OCR engine: which extractor each kind of content goes to."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import pytest
@@ -36,6 +36,26 @@ class FakeOcrEngine:
         if self.error is not None:
             raise self.error
         return self.text
+
+
+@dataclass
+class FakeClock:
+    now: float = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@dataclass
+class SlowOcrEngine(FakeOcrEngine):
+    """Moves the clock forward by `seconds_per_page` for each page it reads."""
+
+    clock: FakeClock = field(default_factory=FakeClock)
+    seconds_per_page: float = 10.0
+
+    def recognise(self, image: Image.Image, languages: Sequence[OcrLanguage]) -> str:
+        self.clock.now += self.seconds_per_page
+        return super().recognise(image, languages)
 
 
 @pytest.fixture
@@ -284,6 +304,29 @@ def test_long_scanned_pdf_stops_ocr_at_the_page_cap_and_says_so(ocr: FakeOcrEngi
     )
 
 
+def test_long_pdf_is_read_up_to_the_page_cap_and_says_so(ocr: FakeOcrEngine) -> None:
+    router = ExtractionRouter(ocr, max_pdf_pages=2)
+    pdf = make_pdf([f"Typed page number {number} of the report" for number in range(1, 6)])
+
+    result = router.extract(pdf, LANGUAGES)
+
+    assert [page.index for page in result.pages] == [0, 1]
+    assert result.warnings == (
+        "This PDF has 5 pages: only the first 2 were read. "
+        "Split the PDF into smaller files to read the rest.",
+    )
+
+
+def test_pdf_at_the_page_cap_is_read_whole_without_a_warning(ocr: FakeOcrEngine) -> None:
+    router = ExtractionRouter(ocr, max_pdf_pages=2)
+    pdf = make_pdf(["Typed first page of the report", "Typed second page of the report"])
+
+    result = router.extract(pdf, LANGUAGES)
+
+    assert len(result.pages) == 2
+    assert result.warnings == ()
+
+
 def test_scanned_page_is_rendered_within_the_pixel_limit(ocr: FakeOcrEngine) -> None:
     router = ExtractionRouter(ocr, max_image_pixels=10_000)
 
@@ -302,9 +345,62 @@ def test_ocr_error_on_a_scanned_page_reaches_the_caller(ocr: FakeOcrEngine) -> N
         )
 
 
-def test_page_cap_must_allow_at_least_one_page(ocr: FakeOcrEngine) -> None:
-    with pytest.raises(ValueError, match="at least 1"):
-        ExtractionRouter(ocr, max_ocr_pages=0)
+def _slow_router(time_limit_seconds: float) -> tuple[ExtractionRouter, SlowOcrEngine]:
+    ocr = SlowOcrEngine(seconds_per_page=10)
+    router = ExtractionRouter(ocr, time_limit_seconds=time_limit_seconds, clock=ocr.clock)
+    return router, ocr
+
+
+def test_pdf_stops_at_the_time_limit_and_keeps_the_pages_read() -> None:
+    router, ocr = _slow_router(time_limit_seconds=25)
+
+    result = router.extract(make_pdf([_scan()] * 5), LANGUAGES)
+
+    # 10 seconds per page: pages 1 to 3 start before the limit, page 4 would start after it.
+    assert [page.index for page in result.pages] == [0, 1, 2]
+    assert len(ocr.calls) == 3
+    assert result.warnings == (
+        "Reading stopped at the 25-second limit for one PDF: pages 4 to 5 were not read. "
+        "Split the PDF into smaller files to read them.",
+    )
+
+
+def test_time_limit_warning_names_a_single_unread_page() -> None:
+    router, _ = _slow_router(time_limit_seconds=25)
+
+    result = router.extract(make_pdf([_scan()] * 4), LANGUAGES)
+
+    assert result.warnings == (
+        "Reading stopped at the 25-second limit for one PDF: page 4 was not read. "
+        "Split the PDF into smaller files to read them.",
+    )
+
+
+def test_pdf_read_within_the_time_limit_has_no_warning() -> None:
+    router, _ = _slow_router(time_limit_seconds=31)
+
+    result = router.extract(make_pdf([_scan()] * 3), LANGUAGES)
+
+    assert len(result.pages) == 3
+    assert result.warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        (lambda ocr: ExtractionRouter(ocr, max_ocr_pages=0), "max_ocr_pages must be at least 1"),
+        (lambda ocr: ExtractionRouter(ocr, max_pdf_pages=0), "max_pdf_pages must be at least 1"),
+        (
+            lambda ocr: ExtractionRouter(ocr, time_limit_seconds=0),
+            "time_limit_seconds must be positive",
+        ),
+    ],
+)
+def test_limits_that_would_read_nothing_are_refused(
+    ocr: FakeOcrEngine, build: Callable[[FakeOcrEngine], ExtractionRouter], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        build(ocr)
 
 
 # --- the result ---------------------------------------------------------------------

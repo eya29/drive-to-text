@@ -27,3 +27,26 @@ def test_api_key_is_hidden_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(_env_file=None)
 
     assert "super-secret" not in repr(settings)
+
+
+def test_batch_limits_have_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DRIVE_API_KEY", "test-key")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.max_files_per_batch == 100
+    assert settings.max_concurrent_files == 4
+    assert settings.max_seconds_per_pdf == 120
+    assert settings.max_pdf_pages == 500
+
+
+@pytest.mark.parametrize(
+    "variable",
+    ["MAX_FILES_PER_BATCH", "MAX_CONCURRENT_FILES", "MAX_SECONDS_PER_PDF", "MAX_PDF_PAGES"],
+)
+def test_batch_limits_must_be_positive(monkeypatch: pytest.MonkeyPatch, variable: str) -> None:
+    monkeypatch.setenv("DRIVE_API_KEY", "test-key")
+    monkeypatch.setenv(variable, "0")
+
+    with pytest.raises(ValidationError, match=variable.lower()):
+        Settings(_env_file=None)
