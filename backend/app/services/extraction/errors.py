@@ -53,10 +53,12 @@ class OcrUnavailableError(ExtractionError):
 
 
 class OcrTimeoutError(ExtractionError):
+    """OCR of an image, or of a scanned PDF page, ran past the time limit."""
+
     def __init__(self, timeout_seconds: float) -> None:
         super().__init__(
-            f"Text recognition took longer than {timeout_seconds:g} seconds on this image and "
-            "was stopped. Try a smaller or sharper image."
+            f"Text recognition took longer than {timeout_seconds:g} seconds and was stopped. "
+            "Try a smaller or sharper image or scan."
         )
 
 
@@ -65,7 +67,17 @@ class OcrFailedError(ExtractionError):
 
     def __init__(self, detail: str) -> None:
         super().__init__(
-            "Text recognition failed on this image. Save it again as PNG or JPEG, upload the "
-            "new copy and try again."
+            "Text recognition failed on this file. Open it, save it again, upload the new copy "
+            "and try again."
         )
         self.detail = detail
+
+
+class UnsupportedFileError(ExtractionError):
+    """The content is not a PDF, PNG or JPEG, whatever the file's name or reported type."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This file is not a real PDF, PNG or JPEG, whatever its name says. Convert it to "
+            "one of these formats, upload the new copy and try again."
+        )
