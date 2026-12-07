@@ -211,8 +211,9 @@ function Reader({ result, batchRunning }: { result: FileResult; batchRunning: bo
               <span>{result.error}</span>
             </div>
           )}
-          {result.warnings.map((warning) => (
-            <div key={warning} className="note" role="note">
+          {result.warnings.map((warning, index) => (
+            // Two pages can give the same warning: the text alone is not a unique key.
+            <div key={`${String(index)}-${warning}`} className="note" role="note">
               <WarningIcon />
               <span>{warning}</span>
             </div>
