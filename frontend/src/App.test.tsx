@@ -110,6 +110,16 @@ describe("the start screen", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("isn't shared publicly");
     expect(screen.getByLabelText("Folder link")).toHaveAttribute("aria-invalid", "true");
   });
+
+  it("sends a link pasted without https://, which the API accepts", async () => {
+    const user = userEvent.setup();
+    render(<App api={new FakeApi()} />);
+
+    await user.type(screen.getByLabelText("Folder link"), "drive.google.com/drive/folders/1Folder");
+    await user.click(screen.getByRole("button", { name: /list files/i }));
+
+    expect(await screen.findByRole("heading", { name: "Client documents" })).toBeInTheDocument();
+  });
 });
 
 describe("the file list", () => {
