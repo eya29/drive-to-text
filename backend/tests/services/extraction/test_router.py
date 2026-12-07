@@ -232,6 +232,11 @@ def _visible_text(chars: int) -> str:
             id="scan-with-a-watermark",
         ),
         pytest.param(
+            ImagePage(_scan(), text="Scanned with CamScanner", form_depth=2),
+            ExtractionMethod.OCR,
+            id="scan-inside-forms-with-a-watermark",
+        ),
+        pytest.param(
             ImagePage(_scan(), text=_visible_text(199)),
             ExtractionMethod.OCR,
             id="scan-with-199-chars-of-text",

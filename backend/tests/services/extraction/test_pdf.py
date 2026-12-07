@@ -223,3 +223,18 @@ def test_adds_up_a_scan_stored_as_several_strips() -> None:
     strips = ImagePage(_photo(), boxes=((0, half, LETTER_WIDTH, half), (0, 0, LETTER_WIDTH, half)))
 
     assert _coverage(strips) == pytest.approx(1.0, abs=0.01)
+
+
+@pytest.mark.parametrize("form_depth", [1, 3])
+def test_measures_images_drawn_inside_forms(form_depth: int) -> None:
+    # Inside a form, PDFium reports bounds in the form's own coordinates (a unit square here),
+    # which would read as a tiny image without the form's matrix.
+    full_page = ImagePage(_photo(), form_depth=form_depth)
+    quarter = ImagePage(
+        _photo(),
+        boxes=((0, 0, LETTER_WIDTH // 2, LETTER_HEIGHT // 2),),
+        form_depth=form_depth,
+    )
+
+    assert _coverage(full_page) == pytest.approx(1.0, abs=0.01)
+    assert _coverage(quarter) == pytest.approx(0.25, abs=0.01)

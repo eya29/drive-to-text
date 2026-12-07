@@ -27,6 +27,9 @@ class ImagePage:
     image: Image.Image
     boxes: tuple[Box, ...] = ()  # where the image is drawn, once per box; empty: the whole page
     text: str | None = None  # drawn as real text at the bottom of the page
+    # Wraps the image in this many nested forms (reusable blocks of content), each drawn in a
+    # unit square: the page scales the outermost one, as some PDF tools do with scans.
+    form_depth: int = 0
 
 
 PdfPage = str | Image.Image | ImagePage | None
@@ -48,10 +51,14 @@ def make_pdf(pages: Sequence[PdfPage], page_size: tuple[int, int] = LETTER_SIZE)
         if isinstance(page, Image.Image):
             page = ImagePage(page)
         if isinstance(page, ImagePage):
-            image_id = next_id
+            drawn_id = next_id
             next_id += 1
-            objects[image_id] = _image_xobject(page.image)
-            resources += b" /XObject << /Im1 %d 0 R >>" % image_id
+            objects[drawn_id] = _image_xobject(page.image)
+            for _ in range(page.form_depth):
+                inner_id, drawn_id = drawn_id, next_id
+                next_id += 1
+                objects[drawn_id] = _unit_square_form(inner_id)
+            resources += b" /XObject << /Im1 %d 0 R >>" % drawn_id
             stream = _image_stream(page, page_size)
         else:
             stream = _text_stream(page)
@@ -88,6 +95,13 @@ def _image_xobject(image: Image.Image) -> bytes:
     dictionary = b"/Type /XObject /Subtype /Image /Width %d /Height %d " % grayscale.size
     dictionary += b"/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"
     return _stream_object(dictionary, zlib.compress(grayscale.tobytes()))
+
+
+def _unit_square_form(inner_id: int) -> bytes:
+    """A form that draws the object `inner_id` (an image or another form) in a unit square."""
+    dictionary = b"/Type /XObject /Subtype /Form /BBox [0 0 1 1] "
+    dictionary += b"/Resources << /XObject << /Im1 %d 0 R >> >>" % inner_id
+    return _stream_object(dictionary, b"/Im1 Do")
 
 
 def _image_stream(page: ImagePage, page_size: tuple[int, int]) -> bytes:
