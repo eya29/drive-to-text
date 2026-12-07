@@ -50,6 +50,10 @@ class TextExtractor(Protocol):
 
 
 class BatchRunner:
+    """Runs batches of files. One runner serves the whole app: `max_concurrent_files` is a
+    limit for the server, shared by every batch running at the same time.
+    """
+
     def __init__(
         self,
         source: FileSource,
@@ -66,8 +70,10 @@ class BatchRunner:
         self._source = source
         self._extractor = extractor
         self._max_file_bytes = max_file_bytes
-        self._max_concurrent_files = max_concurrent_files
         self._max_files = max_files
+        # Shared by every batch, so that several users at once can't start more files than
+        # the server has cores for.
+        self._slots = asyncio.Semaphore(max_concurrent_files)
 
     def run(
         self, files: Sequence[FileRequest], languages: Sequence[OcrLanguage]
@@ -101,9 +107,8 @@ class BatchRunner:
             yield FileUpdate(file_id=file.id, status=FileStatus.PENDING)
 
         updates: asyncio.Queue[FileUpdate] = asyncio.Queue()
-        slots = asyncio.Semaphore(self._max_concurrent_files)
         tasks = [
-            asyncio.create_task(self._process(file, languages, slots, updates.put_nowait))
+            asyncio.create_task(self._process(file, languages, updates.put_nowait))
             for file in files
         ]
         try:
@@ -115,8 +120,8 @@ class BatchRunner:
                 yield update
         finally:
             # Reached early when the caller stops listening (the browser tab was closed).
-            # A file already in a worker thread runs on to its own time limit, but its
-            # result is dropped and no new file starts.
+            # A file already in a worker thread runs on to its own time limit and keeps its
+            # slot until then, but its result is dropped and no new file of this batch starts.
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -125,13 +130,13 @@ class BatchRunner:
         self,
         request: FileRequest,
         languages: tuple[OcrLanguage, ...],
-        slots: asyncio.Semaphore,
         emit: Callable[[FileUpdate], None],
     ) -> None:
         """Process one file and emit its updates. Never raises: failures become FAILED."""
         name: str | None = None
         try:
-            async with slots:
+            await self._slots.acquire()
+            try:
                 emit(FileUpdate(file_id=request.id, status=FileStatus.PROCESSING))
                 # The type and size come from Drive, never from what the browser sent.
                 drive_file = await self._source.get_file(
@@ -139,7 +144,10 @@ class BatchRunner:
                 )
                 name = drive_file.name
                 content = await self._source.download(drive_file, max_bytes=self._max_file_bytes)
-                result = await asyncio.to_thread(self._extractor.extract, content, languages)
+            except BaseException:
+                self._slots.release()
+                raise
+            result = await self._extract_in_thread(content, languages)
         except (DriveError, ExtractionError) as error:
             _log_failure(request.id, error)
             emit(_failed(request.id, name, str(error)))
@@ -148,6 +156,26 @@ class BatchRunner:
             emit(_failed(request.id, name, str(UnexpectedFileError())))
         else:
             emit(FileUpdate(file_id=request.id, status=FileStatus.DONE, name=name, result=result))
+
+    async def _extract_in_thread(
+        self, content: bytes, languages: tuple[OcrLanguage, ...]
+    ) -> ExtractionResult:
+        """Read the file in a worker thread, and free the caller's slot when the thread ends.
+
+        A thread can't be stopped: when a batch is closed, the file's task is cancelled but its
+        thread runs on. Its slot stays taken until then, so new files never pile up on top of
+        threads that are still working.
+        """
+        work = asyncio.ensure_future(asyncio.to_thread(self._extractor.extract, content, languages))
+        work.add_done_callback(self._free_slot)
+        return await asyncio.shield(work)
+
+    def _free_slot(self, work: asyncio.Future[ExtractionResult]) -> None:
+        self._slots.release()
+        # A batch closed before its thread ended never reads the outcome: mark a late error as
+        # seen, so it is dropped with the result instead of logged as never retrieved.
+        if not work.cancelled():
+            work.exception()
 
 
 def _is_valid_request(request: FileRequest) -> bool:

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -79,9 +80,15 @@ class FakeExtractor:
 
     errors: dict[bytes, Exception] = field(default_factory=dict)
     languages: list[tuple[OcrLanguage, ...]] = field(default_factory=list)
+    # While set, extraction waits for it: lets a test hold a file in its worker thread.
+    gate: threading.Event | None = None
+    started: threading.Event = field(default_factory=threading.Event)
 
     def extract(self, content: bytes, languages: Sequence[OcrLanguage]) -> ExtractionResult:
         self.languages.append(tuple(languages))
+        self.started.set()
+        if self.gate is not None:
+            self.gate.wait(timeout=5)
         if content in self.errors:
             raise self.errors[content]
         page = PageText(index=0, method=ExtractionMethod.PDF_PARSER, text=content.decode())
@@ -224,6 +231,43 @@ async def test_files_are_processed_at_the_same_time_up_to_the_limit(
 
     assert len(final) == 5
     assert source.most_active == 2
+
+
+async def test_the_limit_is_shared_by_batches_running_at_once(
+    source: FakeSource, extractor: FakeExtractor
+) -> None:
+    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=1)
+    first, second = _requests(2), [FileRequest(id=_file_id(number)) for number in (8, 9)]
+
+    await asyncio.gather(_collect(runner, first), _collect(runner, second))
+
+    assert source.most_active == 1
+
+
+async def test_a_closed_batch_keeps_its_slot_until_its_thread_ends(
+    source: FakeSource, extractor: FakeExtractor
+) -> None:
+    extractor.gate = threading.Event()
+    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=1)
+    async with aclosing(runner.run(_requests(1), LANGUAGES)) as closed_early:
+        async for update in closed_early:
+            if update.status is FileStatus.PROCESSING:
+                break
+        await asyncio.to_thread(extractor.started.wait, 5)  # the file is in its thread
+
+    seen: list[FileUpdate] = []
+
+    async def next_batch() -> None:
+        seen.extend(await _collect(runner, [FileRequest(id=_file_id(9))]))
+
+    next_batch_task = asyncio.create_task(next_batch())
+    await asyncio.sleep(0.05)
+    assert source.downloads == [(_file_id(0), MAX_FILE_BYTES)]  # still waiting for the slot
+
+    extractor.gate.set()
+    await next_batch_task
+
+    assert seen[-1].status is FileStatus.DONE
 
 
 async def test_a_file_selected_twice_is_processed_once(
