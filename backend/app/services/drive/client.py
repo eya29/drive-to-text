@@ -22,6 +22,7 @@ from app.services.drive.errors import (
     FileTooLargeError,
     FolderNotAccessibleError,
     InvalidFileIdError,
+    InvalidFolderIdError,
     NotAFolderError,
     RetryableDriveError,
     UnexpectedDriveResponseError,
@@ -105,6 +106,9 @@ class DriveClient:
 
     async def list_files(self, folder: FolderRef) -> FolderListing:
         """List the PDFs and images directly inside a public folder (not recursive)."""
+        # parse_folder_url already checks the ID, but a FolderRef can be built from any string:
+        # check again, because the ID goes into the URL path and into the search query.
+        _check_id(folder.folder_id, InvalidFolderIdError)
         metadata = await self._get_item(
             folder.folder_id,
             resource_key=folder.resource_key,
@@ -264,10 +268,10 @@ class DriveClient:
         return min(exponential + jitter, MAX_RETRY_DELAY_SECONDS)
 
 
-def _check_id(item_id: str) -> None:
+def _check_id(item_id: str, error_type: type[DriveError] = InvalidFileIdError) -> None:
     # IDs end up in URL paths: an unchecked value such as "../about" would reach another endpoint.
     if not DRIVE_ID_PATTERN.fullmatch(item_id):
-        raise InvalidFileIdError()
+        raise error_type()
 
 
 def _to_supported_file(item: _ApiItem) -> DriveFile | None:

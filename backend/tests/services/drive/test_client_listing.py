@@ -9,6 +9,7 @@ from app.services.drive.errors import (
     DriveRateLimitedError,
     DriveUnavailableError,
     FolderNotAccessibleError,
+    InvalidFolderIdError,
     NotAFolderError,
     UnexpectedDriveResponseError,
 )
@@ -120,6 +121,16 @@ async def test_sends_resource_key_for_old_shared_links(
     for route in (folder_route, list_route):
         header = route.calls.last.request.headers["X-Goog-Drive-Resource-Keys"]
         assert header == f"{FOLDER_ID}/0-key"
+
+
+@pytest.mark.parametrize("bad_id", ["../about", "abc", "x' in parents or 'y12345"])
+async def test_rejects_malformed_folder_ids_without_calling_drive(
+    respx_mock: respx.MockRouter, drive: DriveClient, bad_id: str
+) -> None:
+    with pytest.raises(InvalidFolderIdError):
+        await drive.list_files(FolderRef(folder_id=bad_id))
+
+    assert not respx_mock.calls
 
 
 async def test_link_to_a_file_is_rejected(respx_mock: respx.MockRouter, drive: DriveClient) -> None:

@@ -13,6 +13,13 @@ class InvalidDriveUrlError(DriveError):
     """The text is not a usable Google Drive folder link."""
 
 
+class InvalidFolderIdError(InvalidDriveUrlError):
+    """The folder ID does not have the shape of a Drive ID (truncated or edited link)."""
+
+    def __init__(self) -> None:
+        super().__init__("The folder ID in this link looks incomplete. Copy the link again.")
+
+
 class FolderNotAccessibleError(DriveError):
     """The folder is private, deleted or never existed (the API answers 404 for all three)."""
 

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
-from app.services.drive.errors import InvalidDriveUrlError
+from app.services.drive.errors import InvalidDriveUrlError, InvalidFolderIdError
 
 DRIVE_HOST = "drive.google.com"
 # Drive IDs are URL-safe base64-like strings. Validating them here also guarantees that an ID
@@ -56,9 +56,7 @@ def parse_folder_url(raw_url: str) -> FolderRef:
             "No folder found in this link. Open the folder in Google Drive and copy its link."
         )
     if not DRIVE_ID_PATTERN.fullmatch(folder_id):
-        raise InvalidDriveUrlError(
-            "The folder ID in this link looks incomplete. Copy the link again."
-        )
+        raise InvalidFolderIdError()
 
     return FolderRef(folder_id=folder_id, resource_key=_first(query.get("resourcekey")))
 
