@@ -1,5 +1,7 @@
 """DriveClient.get_file and download: metadata, refusals and the size limit."""
 
+from collections.abc import Awaitable, Callable
+
 import httpx
 import pytest
 import respx
@@ -86,27 +88,30 @@ async def test_get_file_rejects_malformed_ids_without_calling_drive(
     assert not respx_mock.calls
 
 
-async def test_get_file_rejects_a_malformed_resource_key_without_calling_drive(
-    respx_mock: respx.MockRouter, drive: DriveClient
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda drive, key: drive.get_file(FILE_ID, resource_key=key), id="get-file"),
+        pytest.param(
+            lambda drive, key: drive.download(
+                PDF_FILE.model_copy(update={"resource_key": key}), max_bytes=100
+            ),
+            id="download",
+        ),
+    ],
+)
+async def test_a_malformed_resource_key_is_refused_without_calling_drive(
+    respx_mock: respx.MockRouter,
+    drive: DriveClient,
+    call: Callable[[DriveClient, str], Awaitable[object]],
 ) -> None:
     with pytest.raises(InvalidResourceKeyError):
-        await drive.get_file(FILE_ID, resource_key="0-abc,1Other/0-xyz")
+        await call(drive, "0-abc,1Other/0-xyz")
 
     assert not respx_mock.calls
 
 
 # --- download ---------------------------------------------------------------
-
-
-async def test_download_rejects_a_malformed_resource_key_without_calling_drive(
-    respx_mock: respx.MockRouter, drive: DriveClient
-) -> None:
-    file = PDF_FILE.model_copy(update={"resource_key": "0-abc,1Other/0-xyz"})
-
-    with pytest.raises(InvalidResourceKeyError):
-        await drive.download(file, max_bytes=100)
-
-    assert not respx_mock.calls
 
 
 async def test_download_returns_content(respx_mock: respx.MockRouter, drive: DriveClient) -> None:

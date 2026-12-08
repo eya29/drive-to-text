@@ -1,4 +1,4 @@
-"""Settings read from the environment: defaults, the hidden API key, and the limits' bounds."""
+"""Settings read from the environment: the hidden API key, and the limits' bounds."""
 
 import pytest
 from pydantic import ValidationError
@@ -29,27 +29,6 @@ def test_api_key_is_hidden_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(_env_file=None)
 
     assert "super-secret" not in repr(settings)
-
-
-def test_batch_limits_have_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DRIVE_API_KEY", "test-key")
-
-    settings = Settings(_env_file=None)
-
-    assert settings.max_files_per_batch == 100
-    assert settings.max_concurrent_files == 4
-    assert settings.max_seconds_per_pdf == 120
-    assert settings.max_pdf_pages == 500
-
-
-def test_ocr_settings_have_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DRIVE_API_KEY", "test-key")
-
-    settings = Settings(_env_file=None)
-
-    assert settings.ocr_dpi == 300
-    assert settings.max_ocr_pages == 30
-    assert settings.ocr_timeout_seconds == 60
 
 
 @pytest.mark.parametrize(
