@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import { batchExport, done, driveFile, failed, update } from "../test/fixtures";
-import { batchReducer, countStatuses, orderedResults, startBatch } from "./batch";
+import { batchReducer, countStatuses, defaultFileId, orderedResults, startBatch } from "./batch";
 
 const FILES = [driveFile("a"), driveFile("b"), driveFile("c")];
 
@@ -83,5 +83,23 @@ describe("countStatuses", () => {
     state = batchReducer(state, { type: "file", result: failed("b", "No") });
 
     expect(countStatuses(state)).toEqual({ pending: 1, processing: 1, done: 0, failed: 1 });
+  });
+});
+
+describe("defaultFileId", () => {
+  it("opens on the first file read, even if an earlier one failed", () => {
+    let state = startBatch(FILES);
+    state = batchReducer(state, { type: "file", result: failed("a", "No") });
+    state = batchReducer(state, { type: "file", result: done("c", "Text") });
+
+    expect(defaultFileId(state)).toBe("c");
+  });
+
+  it("opens on the first file selected while none is read", () => {
+    expect(defaultFileId(startBatch(FILES))).toBe("a");
+  });
+
+  it("opens on nothing when the batch has no file", () => {
+    expect(defaultFileId(startBatch([]))).toBeNull();
   });
 });

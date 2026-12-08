@@ -1,3 +1,5 @@
+"""The liveness endpoint, the version it reports, and the 404 for unknown routes."""
+
 from fastapi.testclient import TestClient
 
 from app.api.health import UNKNOWN_VERSION, installed_version

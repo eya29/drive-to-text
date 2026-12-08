@@ -7,7 +7,6 @@ so it never appears in request URLs and therefore never in logs.
 import asyncio
 import random
 from collections.abc import Awaitable, Callable
-from typing import Any
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -30,7 +29,7 @@ from app.services.drive.errors import (
     UnsupportedFileTypeError,
 )
 from app.services.drive.models import DriveFile, DriveFolder, FolderListing, SupportedMimeType
-from app.services.drive.url_parser import DRIVE_ID_PATTERN, FolderRef
+from app.services.drive.url_parser import DRIVE_ID_PATTERN, FolderRef, check_resource_key
 
 DRIVE_API_URL = "https://www.googleapis.com/drive/v3"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
@@ -41,6 +40,11 @@ METADATA_FIELDS = f"{ITEM_FIELDS},trashed"
 PAGE_SIZE = 1000  # Maximum allowed by the Drive API.
 MAX_PAGES = 50  # 50,000 files: far beyond a POC folder, but stops a runaway pagination loop.
 
+# Long enough for a slow page of a large listing, short enough that a stuck request fails.
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
+# Drive files can be gigabytes; a POC reads documents and photos, which stay well under this.
+DEFAULT_MAX_FILE_SIZE_MB = 25
+
 # Retries apply to rate limits, 5xx answers and network failures: errors that usually go away.
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_BACKOFF_SECONDS = 0.5
@@ -48,6 +52,9 @@ MAX_RETRY_DELAY_SECONDS = 10.0
 
 API_KEY_HEADER = "X-Goog-Api-Key"
 RESOURCE_KEYS_HEADER = "X-Goog-Drive-Resource-Keys"
+RETRY_AFTER_HEADER = "Retry-After"
+# Google answers a missing or malformed key with a plain 400 whose only clue is its message.
+API_KEY_MESSAGE_HINT = "api key"
 
 # Reasons Google puts in error responses (both the legacy `errors[].reason` and the newer
 # `details[].reason` formats), grouped by what the user or operator should do about them.
@@ -118,6 +125,7 @@ class DriveClient:
         # parse_folder_url already checks the ID, but a FolderRef can be built from any string:
         # check again, because the ID goes into the URL path and into the search query.
         _check_id(folder.folder_id, InvalidFolderIdError)
+        check_resource_key(folder.resource_key)
         metadata = await self._get_item(
             folder.folder_id,
             resource_key=folder.resource_key,
@@ -156,6 +164,7 @@ class DriveClient:
         from what a browser sent. Raises if the file is missing, private or not a PDF/image.
         """
         _check_id(file_id)
+        check_resource_key(resource_key)
         item = await self._get_item(
             file_id, resource_key=resource_key, not_found_error=FileNotAccessibleError()
         )
@@ -171,6 +180,7 @@ class DriveClient:
         bytes actually received, because metadata can be stale.
         """
         _check_id(file.id)
+        check_resource_key(file.resource_key)
         if file.size_bytes > max_bytes:
             raise FileTooLargeError(max_bytes, file.size_bytes)
         return await self._with_retries(lambda: self._download_once(file, max_bytes))
@@ -321,7 +331,7 @@ def _error_for(response: httpx.Response, not_found_error: DriveError) -> DriveEr
         return DriveQuotaExceededError()
     if reasons & CONFIGURATION_REASONS or status == httpx.codes.UNAUTHORIZED:
         return DriveConfigurationError()
-    if status == httpx.codes.BAD_REQUEST and "api key" in message.lower():
+    if status == httpx.codes.BAD_REQUEST and API_KEY_MESSAGE_HINT in message.lower():
         return DriveConfigurationError()
     if status == httpx.codes.NOT_FOUND:
         return not_found_error
@@ -335,7 +345,7 @@ def _error_for(response: httpx.Response, not_found_error: DriveError) -> DriveEr
 def _error_details(response: httpx.Response) -> tuple[set[str], str]:
     """Pull the machine-readable reasons and the message out of a Google error body."""
     try:
-        body: Any = response.json()
+        body: object = response.json()
     except ValueError:
         return set(), ""
     error = body.get("error") if isinstance(body, dict) else None
@@ -352,5 +362,5 @@ def _error_details(response: httpx.Response) -> tuple[set[str], str]:
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
     # Only the delay-in-seconds form is used; the HTTP-date form falls back to normal backoff.
-    value = response.headers.get("Retry-After", "")
+    value = response.headers.get(RETRY_AFTER_HEADER, "")
     return float(value) if value.isdigit() else None

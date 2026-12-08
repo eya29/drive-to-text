@@ -1,3 +1,5 @@
+"""Reading a PDF's text layer page by page, with PDFs built in the test."""
+
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 

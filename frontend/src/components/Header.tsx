@@ -1,11 +1,12 @@
 /** The bar at the top: the logo, which goes back to the start, and whether OCR is ready. */
 
+import { OCR_LANGUAGES } from "../api/types";
 import type { ReadinessState } from "../hooks/useReadiness";
 import { Logo } from "./icons";
 
 const READINESS_LABELS: Record<ReadinessState, string> = {
   checking: "Checking OCR…",
-  ready: "OCR ready · ara · fra · eng",
+  ready: ["OCR ready", ...OCR_LANGUAGES].join(" · "),
   unavailable: "OCR unavailable",
   unknown: "Server not reachable",
 };

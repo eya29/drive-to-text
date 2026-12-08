@@ -58,8 +58,10 @@ export function StartScreen({ initialUrl, loading, error, onSubmit }: StartScree
                 <LinkIcon size={20} />
                 <input
                   id={inputId}
-                  type="url"
-                  required
+                  // Not type="url": the browser would refuse a link pasted without
+                  // "https://", which the API accepts.
+                  type="text"
+                  inputMode="url"
                   autoComplete="off"
                   spellCheck={false}
                   placeholder="https://drive.google.com/drive/folders/…"

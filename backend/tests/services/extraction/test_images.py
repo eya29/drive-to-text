@@ -1,3 +1,5 @@
+"""Loading images for OCR: formats, orientation, transparency and colour modes."""
+
 import pytest
 from PIL import Image
 

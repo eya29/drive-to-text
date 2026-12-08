@@ -1,5 +1,7 @@
 """POST /api/folders: list a folder, or answer with a status and a message for the user."""
 
+import logging
+
 import httpx
 import pytest
 import respx
@@ -63,6 +65,27 @@ def test_lists_the_pdfs_and_images_of_a_folder(
     }
 
 
+def test_a_link_with_a_malformed_resource_key_is_a_bad_request(
+    respx_mock: respx.MockRouter, client: TestClient
+) -> None:
+    response = client.post("/api/folders", json={"url": f"{FOLDER_LINK}&resourcekey=0-a%2Cb"})
+
+    assert response.status_code == 400
+    assert "resource key" in response.json()["detail"]
+    assert not respx_mock.calls
+
+
+def test_an_unexpected_google_answer_is_logged_for_the_operator(
+    respx_mock: respx.MockRouter, client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    respx_mock.get(FOLDER_URL).mock(return_value=httpx.Response(418))
+
+    with caplog.at_level(logging.WARNING, logger="app.api.errors"):
+        client.post("/api/folders", json={"url": FOLDER_LINK})
+
+    assert "HTTP 418" in caplog.text
+
+
 def test_a_link_that_is_not_a_drive_folder_is_a_bad_request(client: TestClient) -> None:
     response = client.post("/api/folders", json={"url": "https://example.com/folder"})
 
@@ -82,7 +105,7 @@ def test_a_link_that_is_not_a_drive_folder_is_a_bad_request(client: TestClient) 
             _google_error(403, "dailyLimitExceeded"), 503, "usage limit", id="daily-quota"
         ),
         pytest.param(httpx.Response(500), 503, "could not be reached", id="google-down"),
-        pytest.param(httpx.Response(418), 502, "unexpected response", id="unexpected"),
+        pytest.param(httpx.Response(418), 502, "could not read", id="unexpected"),
     ],
 )
 def test_drive_errors_get_a_status_and_the_users_message(

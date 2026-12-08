@@ -1,16 +1,19 @@
 /** Each file's text, page by page, and the JSON export. Opens once the batch ends. */
 
-import { useEffect, useState } from "react";
-
 import type { BatchExport, FileResult } from "../api/types";
 import { downloadExport } from "../export";
 import { METHOD_LABELS, formatCount, formatDuration } from "../format";
-import { type BatchState, countStatuses, isFinal, orderedResults } from "../state/batch";
-import { MethodTag, STATUS_LABELS } from "./badges";
-import { CheckIcon, CopyIcon, DownloadIcon, ErrorIcon, WarningIcon } from "./icons";
-
-const COPY_FEEDBACK_MILLISECONDS = 2500;
-export const COPY_REFUSED_MESSAGE = "Can't copy here: select the text instead";
+import {
+  type BatchPhase,
+  type BatchState,
+  type StatusCounts,
+  countStatuses,
+  isFinal,
+  orderedResults,
+} from "../state/batch";
+import { STATUS_LABELS } from "./badges";
+import { DownloadIcon, ErrorIcon } from "./icons";
+import { Reader } from "./Reader";
 export const NO_EXPORT_HINT = "The JSON export is made once every file has been read.";
 
 interface ResultsScreenProps {
@@ -34,13 +37,18 @@ export function ResultsScreen({
 }: ResultsScreenProps) {
   const results = orderedResults(batch);
   const counts = countStatuses(batch);
-  const selected = results.find((result) => result.file_id === selectedId) ?? results[0];
+  const selected = results.find((result) => result.file_id === selectedId);
   const batchExport = batch.export;
 
   return (
     <main className="page page--wide">
       <section className="page-head">
-        <Summary batch={batch} elapsedMilliseconds={elapsedMilliseconds} />
+        <Summary
+          phase={batch.phase}
+          results={results}
+          counts={counts}
+          elapsedMilliseconds={elapsedMilliseconds}
+        />
         <div className="page-head__actions">
           {batch.phase === "running" ? (
             <button type="button" className="button" onClick={onBackToProgress}>
@@ -121,15 +129,14 @@ export function ResultsScreen({
   );
 }
 
-function Summary({
-  batch,
-  elapsedMilliseconds,
-}: {
-  batch: BatchState;
+interface SummaryProps {
+  phase: BatchPhase;
+  results: readonly FileResult[];
+  counts: StatusCounts;
   elapsedMilliseconds: number;
-}) {
-  const results = orderedResults(batch);
-  const counts = countStatuses(batch);
+}
+
+function Summary({ phase, results, counts, elapsedMilliseconds }: SummaryProps) {
   const pages = results.reduce((sum, result) => sum + result.pages.length, 0);
   const duration = formatDuration(elapsedMilliseconds);
   const failedNote =
@@ -144,12 +151,12 @@ function Summary({
     complete: { text: `Batch complete · ${duration}`, className: "eyebrow eyebrow--done" },
     stopped: { text: `Batch stopped · ${duration}`, className: "eyebrow eyebrow--warning" },
     failed: { text: `Batch interrupted · ${duration}`, className: "eyebrow eyebrow--warning" },
-  }[batch.phase];
+  }[phase];
 
   const lead =
-    batch.phase === "complete"
+    phase === "complete"
       ? `Text from ${formatCount(pages, "page")} is ready to read and export.${failedNote}`
-      : batch.phase === "running"
+      : phase === "running"
         ? "The other files are still being read. Their text appears here as they finish."
         : `Some files were not read.${failedNote} ${NO_EXPORT_HINT}`;
 
@@ -184,119 +191,5 @@ function ExportPreview({ batchExport }: { batchExport: BatchExport }) {
       <span>The export, ready to download</span>
       <pre>{preview}</pre>
     </div>
-  );
-}
-
-function Reader({ result, batchRunning }: { result: FileResult; batchRunning: boolean }) {
-  return (
-    <article className="card reader" aria-label={`Text of ${result.name ?? result.file_id}`}>
-      <div className="reader__head">
-        <div>
-          <h2 className="reader__title">{result.name ?? result.file_id}</h2>
-          {result.status === "done" && (
-            <div className="reader__meta">
-              {result.method !== null && <MethodTag method={result.method} />}
-              <span>{formatCount(result.pages.length, "page")}</span>
-            </div>
-          )}
-        </div>
-        {result.status === "done" && <CopyButton text={result.text ?? ""} />}
-      </div>
-
-      {(result.error !== null || result.warnings.length > 0) && (
-        <div className="reader__notes">
-          {result.error !== null && (
-            <div className="alert" role="alert">
-              <ErrorIcon />
-              <span>{result.error}</span>
-            </div>
-          )}
-          {result.warnings.map((warning, index) => (
-            // Two pages can give the same warning: the text alone is not a unique key.
-            <div key={`${String(index)}-${warning}`} className="note" role="note">
-              <WarningIcon />
-              <span>{warning}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {result.status === "done" ? (
-        <div className="reader__body">
-          {result.pages.map((page) => (
-            <section
-              key={page.page}
-              className="reader__page"
-              aria-label={`Page ${String(page.page)}`}
-            >
-              <div className="reader__page-head">
-                <span>PAGE {page.page}</span>
-                <MethodTag method={page.method} />
-              </div>
-              {page.text === "" ? (
-                <p className="reader__empty">No text on this page.</p>
-              ) : (
-                <p className="reader__text" dir="auto">
-                  {page.text}
-                </p>
-              )}
-            </section>
-          ))}
-        </div>
-      ) : (
-        result.status !== "failed" && (
-          <p className="reader__waiting">
-            {batchRunning ? "This file is still being read…" : "This file was not read."}
-          </p>
-        )
-      )}
-    </article>
-  );
-}
-
-type CopyState = "idle" | "copied" | "refused";
-
-const COPY_LABELS: Record<CopyState, string> = {
-  idle: "Copy text",
-  copied: "Copied",
-  refused: COPY_REFUSED_MESSAGE,
-};
-
-function CopyButton({ text }: { text: string }) {
-  const [state, setState] = useState<CopyState>("idle");
-
-  useEffect(() => {
-    if (state === "idle") return;
-    const timer = setTimeout(() => {
-      setState("idle");
-    }, COPY_FEEDBACK_MILLISECONDS);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [state]);
-
-  async function copy() {
-    // Browsers offer the clipboard only on HTTPS and localhost: elsewhere it is undefined.
-    const clipboard = navigator.clipboard as Clipboard | undefined;
-    try {
-      if (clipboard === undefined) throw new Error("No clipboard on this page");
-      await clipboard.writeText(text);
-      setState("copied");
-    } catch {
-      setState("refused");
-    }
-  }
-
-  return (
-    <button
-      type="button"
-      className="button button--small"
-      onClick={() => {
-        void copy();
-      }}
-    >
-      {state === "copied" ? <CheckIcon size={16} /> : <CopyIcon size={16} />}
-      <span aria-live="polite">{COPY_LABELS[state]}</span>
-    </button>
   );
 }

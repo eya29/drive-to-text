@@ -22,6 +22,12 @@ export const NETWORK_ERROR_MESSAGE =
 export const CONNECTION_LOST_MESSAGE =
   "The connection to the server was lost before the batch finished. Start the batch again.";
 const BATCH_EVENT = { file: "file", complete: "complete" } as const;
+const API_PATHS = {
+  folders: "/api/folders",
+  readiness: "/api/health/ready",
+  batches: "/api/batches",
+} as const;
+const HTTP_SERVICE_UNAVAILABLE = 503;
 
 export class ApiError extends Error {
   /** The HTTP status, or 0 when no answer came back. */
@@ -72,15 +78,16 @@ export function createApiClient(fetchImpl: typeof fetch = fetch.bind(globalThis)
 
   return {
     async listFolder(url, signal) {
-      const response = await postJson("/api/folders", { url }, signal);
+      const response = await postJson(API_PATHS.folders, { url }, signal);
       if (!response.ok) throw await errorFrom(response);
       return (await response.json()) as FolderListing;
     },
 
     async checkReadiness(signal) {
-      const response = await send("/api/health/ready", { signal });
+      const response = await send(API_PATHS.readiness, { signal });
       // 503 is an answer too: OCR is unavailable, and the body says so.
-      if (!response.ok && response.status !== 503) throw await errorFrom(response);
+      if (!response.ok && response.status !== HTTP_SERVICE_UNAVAILABLE)
+        throw await errorFrom(response);
       return (await response.json()) as Readiness;
     },
 
@@ -89,7 +96,7 @@ export function createApiClient(fetchImpl: typeof fetch = fetch.bind(globalThis)
         files: files.map((file) => ({ id: file.id, resource_key: file.resource_key })),
         languages,
       };
-      const response = await postJson("/api/batches", request, signal, "text/event-stream");
+      const response = await postJson(API_PATHS.batches, request, signal, "text/event-stream");
       if (!response.ok) throw await errorFrom(response);
       if (response.body === null) throw new ApiError(CONNECTION_LOST_MESSAGE, 0);
       try {
@@ -105,6 +112,11 @@ export function createApiClient(fetchImpl: typeof fetch = fetch.bind(globalThis)
       throw new ApiError(CONNECTION_LOST_MESSAGE, 0);
     },
   };
+}
+
+/** What to tell the user about a failed call: the API's own message, or the network one. */
+export function userMessage(error: unknown): string {
+  return error instanceof ApiError ? error.message : NETWORK_ERROR_MESSAGE;
 }
 
 /** True for the error fetch and stream reads raise when their AbortSignal fires. */

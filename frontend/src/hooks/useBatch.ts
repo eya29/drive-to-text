@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, type ApiClient, NETWORK_ERROR_MESSAGE, isAbort } from "../api/client";
+import { type ApiClient, isAbort, userMessage } from "../api/client";
 import type { DriveFile, OcrLanguage } from "../api/types";
 import { type BatchAction, type BatchState, batchReducer, startBatch } from "../state/batch";
 
@@ -76,7 +76,7 @@ export function useBatch(api: ApiClient, now: () => number = Date.now): BatchRun
               else setStarting(false);
               return;
             }
-            const message = error instanceof ApiError ? error.message : NETWORK_ERROR_MESSAGE;
+            const message = userMessage(error);
             if (accepted) {
               apply({ type: "failed", error: message });
             } else {

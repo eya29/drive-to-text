@@ -6,7 +6,6 @@ event loop; reading runs in worker threads, as PDF parsing and OCR are blocking.
 
 import asyncio
 import logging
-import re
 from collections.abc import AsyncGenerator, Callable, Sequence
 from typing import Protocol
 
@@ -18,9 +17,9 @@ from app.services.batch.errors import (
     UnexpectedFileError,
 )
 from app.services.batch.models import FileRequest, FileStatus, FileUpdate
-from app.services.drive.errors import DriveError
+from app.services.drive.errors import DriveError, UnexpectedDriveResponseError
 from app.services.drive.models import DriveFile
-from app.services.drive.url_parser import DRIVE_ID_PATTERN
+from app.services.drive.url_parser import DRIVE_ID_PATTERN, RESOURCE_KEY_PATTERN
 from app.services.extraction.errors import ExtractionError, OcrFailedError
 from app.services.extraction.models import ExtractionResult
 from app.services.extraction.ocr import OcrLanguage
@@ -31,8 +30,6 @@ logger = logging.getLogger(__name__)
 MAX_CONCURRENT_FILES = 4
 # A batch is shown on one page and returned as one JSON export.
 MAX_FILES_PER_BATCH = 100
-# Resource keys use the same characters as Drive IDs; they go into a request header.
-RESOURCE_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 
 
 class FileSource(Protocol):
@@ -200,6 +197,10 @@ def _failed(file_id: str, name: str | None, error: str) -> FileUpdate:
 
 
 def _log_failure(file_id: str, error: DriveError | ExtractionError) -> None:
-    # The user sees the message; the logs also get Tesseract's own output when OCR failed.
-    detail = f" ({error.detail})" if isinstance(error, OcrFailedError) else ""
+    # The user sees the message; the logs also get what only an operator can act on: Tesseract's
+    # own output, or how Google's answer was unexpected.
+    if isinstance(error, OcrFailedError | UnexpectedDriveResponseError):
+        detail = f" ({error.detail})"
+    else:
+        detail = ""
     logger.info("File %s failed: %s%s", file_id, type(error).__name__, detail)

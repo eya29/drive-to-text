@@ -1,3 +1,5 @@
+"""DriveClient.get_file and download: metadata, refusals and the size limit."""
+
 import httpx
 import pytest
 import respx
@@ -9,6 +11,7 @@ from app.services.drive.errors import (
     FileNotAccessibleError,
     FileTooLargeError,
     InvalidFileIdError,
+    InvalidResourceKeyError,
     UnsupportedFileTypeError,
 )
 from app.services.drive.models import DriveFile, SupportedMimeType
@@ -83,7 +86,27 @@ async def test_get_file_rejects_malformed_ids_without_calling_drive(
     assert not respx_mock.calls
 
 
+async def test_get_file_rejects_a_malformed_resource_key_without_calling_drive(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    with pytest.raises(InvalidResourceKeyError):
+        await drive.get_file(FILE_ID, resource_key="0-abc,1Other/0-xyz")
+
+    assert not respx_mock.calls
+
+
 # --- download ---------------------------------------------------------------
+
+
+async def test_download_rejects_a_malformed_resource_key_without_calling_drive(
+    respx_mock: respx.MockRouter, drive: DriveClient
+) -> None:
+    file = PDF_FILE.model_copy(update={"resource_key": "0-abc,1Other/0-xyz"})
+
+    with pytest.raises(InvalidResourceKeyError):
+        await drive.download(file, max_bytes=100)
+
+    assert not respx_mock.calls
 
 
 async def test_download_returns_content(respx_mock: respx.MockRouter, drive: DriveClient) -> None:
@@ -98,12 +121,19 @@ async def test_download_returns_content(respx_mock: respx.MockRouter, drive: Dri
 async def test_download_refuses_large_file_before_requesting_it(
     respx_mock: respx.MockRouter, drive: DriveClient
 ) -> None:
-    big_file = PDF_FILE.model_copy(update={"size_bytes": 30 * 1024 * 1024})
+    big_file = PDF_FILE.model_copy(update={"size_bytes": 30_000_000})
 
     with pytest.raises(FileTooLargeError, match=r"30\.0 MB, above the 25\.0 MB limit"):
-        await drive.download(big_file, max_bytes=25 * 1024 * 1024)
+        await drive.download(big_file, max_bytes=25_000_000)
 
     assert not respx_mock.calls
+
+
+def test_too_large_message_uses_the_megabytes_the_page_shows() -> None:
+    # The page lists 26,500,000 bytes as 26.5 MB: the refusal must say the same.
+    error = FileTooLargeError(max_bytes=25_000_000, size_bytes=26_500_000)
+
+    assert str(error) == "This file is 26.5 MB, above the 25.0 MB limit."
 
 
 async def test_download_stops_when_content_exceeds_limit(

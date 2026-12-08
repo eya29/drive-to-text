@@ -23,8 +23,10 @@ def test_startup_builds_the_services_from_the_given_settings(
 ) -> None:
     monkeypatch.delenv("DRIVE_API_KEY", raising=False)  # the given settings are enough
 
-    with TestClient(create_app(_settings())) as client:
-        services = client.app.state.services  # type: ignore[attr-defined]
+    app = create_app(_settings())
+
+    with TestClient(app):
+        services = app.state.services
 
     assert isinstance(services, Services)
 

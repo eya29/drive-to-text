@@ -1,3 +1,5 @@
+"""Telling a file's real type from its first bytes, whatever its name says."""
+
 import pytest
 
 from app.services.extraction.sniff import FileKind, detect_file_kind

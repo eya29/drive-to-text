@@ -8,7 +8,8 @@ import { App, LEAVE_RUNNING_BATCH_MESSAGE } from "./App";
 import { ApiError, type ApiClient } from "./api/client";
 import type { BatchExport, DriveFile, FileResult, FolderListing, OcrLanguage } from "./api/types";
 import { NO_FILE_MESSAGE, NO_LANGUAGE_MESSAGE } from "./components/FilesScreen";
-import { COPY_REFUSED_MESSAGE, NO_EXPORT_HINT } from "./components/ResultsScreen";
+import { COPY_REFUSED_MESSAGE } from "./components/CopyButton";
+import { NO_EXPORT_HINT } from "./components/ResultsScreen";
 import { batchExport, done, driveFile, failed, listing, update } from "./test/fixtures";
 
 const FOLDER_URL = "https://drive.google.com/drive/folders/1Folder";
@@ -109,6 +110,16 @@ describe("the start screen", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("isn't shared publicly");
     expect(screen.getByLabelText("Folder link")).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("sends a link pasted without https://, which the API accepts", async () => {
+    const user = userEvent.setup();
+    render(<App api={new FakeApi()} />);
+
+    await user.type(screen.getByLabelText("Folder link"), "drive.google.com/drive/folders/1Folder");
+    await user.click(screen.getByRole("button", { name: /list files/i }));
+
+    expect(await screen.findByRole("heading", { name: "Client documents" })).toBeInTheDocument();
   });
 });
 

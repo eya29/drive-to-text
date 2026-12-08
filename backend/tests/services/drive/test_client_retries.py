@@ -1,3 +1,5 @@
+"""DriveClient's retries: which errors are retried, the backoff and Retry-After."""
+
 import httpx
 import pytest
 import respx
