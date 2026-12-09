@@ -185,6 +185,39 @@ pre-commit install
 
 This adds file checks, ruff and mypy before each commit, and rejects commit messages that don't follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## Known limits
+
+- **A Google API key is needed.** It takes a few minutes to create ([guide](docs/drive-api-key.md)); without it, the app can't read any folder.
+- **Public folders only, one level deep.** Subfolders are not opened. They are counted with the items set aside, as are Google Docs, Sheets and Slides.
+- **Nothing is stored on the server.** The results live in the page:
+  - reloading or closing the tab stops the batch, and its results are lost unless exported;
+  - restarting the server stops the batches that were running;
+  - the app runs as one process.
+- **Limits per batch**, all configurable in `.env`:
+  - 25 MB per file;
+  - 100 files per batch;
+  - 4 files read at once;
+  - 500 pages per PDF, 30 of them with OCR;
+  - 120 seconds per PDF.
+
+  Over a limit, a file fails, or its result names the pages left out.
+- **OCR quality follows the scan.** Clean scans read well. Photos, low-resolution scans and Arabic photos read less well. Handwriting is not supported.
+- **Scanned pages are spotted by how little text they hold.** A PDF whose text layer is garbage (broken font encodings) has plenty of characters, so it is read as text, not sent to OCR.
+- **Plain text only.** Tables and multi-column layouts lose their structure.
+- **Password-protected PDFs are refused** with a message.
+- **No login and no rate limit on the API.** Anyone who can reach the app uses your API key's quota. Run it locally, or behind a proxy that adds both.
+
+## Next steps
+
+- **A job store and queue** (Redis with RQ or Arq): batches that survive a reload or a restart, and more than one server process.
+- **Subfolders**, opened recursively with a depth limit.
+- **Layout-aware extraction** (tables, reading order), for example with Docling. Check its models' licences first.
+- **Better OCR** for Arabic photos and handwriting (for example PaddleOCR or fine-tuned models), with a confidence score per page.
+- **Detect garbage text layers**, using character statistics, and send those pages to OCR.
+- **Login and rate limiting**, before the app is exposed beyond one machine.
+- **Browser tests** of the whole flow (for example Playwright).
+- **Questions over the extracted text** (search, RAG). The JSON export already carries the text page by page, ready to be split into chunks.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE). Third-party licences are listed in [LICENSES.md](LICENSES.md).
