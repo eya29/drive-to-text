@@ -2,7 +2,94 @@
 
 A small web application that takes a public Google Drive folder link, lists the PDFs and images it contains, and extracts their text through the right pipeline: a PDF parser for native PDFs, OCR for images and scanned pages.
 
-> Work in progress. Setup instructions, architecture and design choices will be documented here as the project takes shape.
+What it does:
+
+1. **Paste a folder link.** Bad, private or missing links get a message that says how to fix them.
+2. **See the PDFs and images** (PDF, PNG, JPG, JPEG) with their type and size. Other items, such as subfolders and Google Docs, are counted and set aside.
+3. **Select files** one by one or with *Select all*, and pick the OCR languages: Arabic, French and English.
+4. **Run the batch** and watch each file go from *pending* to *processing* to *done* or *failed*, live. One failing file never stops the others.
+5. **Read the text** of each file page by page, with the method used for each page (PDF parser or OCR), and **export the batch as JSON**.
+
+Scanned PDFs, and scanned pages inside a typed PDF, are detected and sent to OCR automatically.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    page["Web page<br/>React + TypeScript"] -- "POST /api/folders" --> api
+    page -- "POST /api/batches<br/>(live events back)" --> api
+    subgraph app ["FastAPI app: one process, one port"]
+        api["API layer<br/>app/api"] --> drive["drive<br/>Drive client"]
+        api --> batch["batch<br/>runner: 4 files at once"]
+        batch --> drive
+        batch --> extraction["extraction<br/>router"]
+    end
+    drive -- "HTTPS, API key" --> google[("Google Drive API v3")]
+    extraction -- "text layer, page images" --> pdfium["pypdfium2"]
+    extraction -- "images, scanned pages" --> tesseract["Tesseract 5<br/>ara, fra, eng"]
+```
+
+- **Backend layers.** `app/api/` holds thin HTTP routers with no business logic. `app/services/` holds the logic and knows nothing about HTTP: `drive` reads folders, `extraction` reads files, `batch` runs a selection. Each service has its own errors, and each message is written for the user.
+- **A batch, step by step.**
+  1. The page posts the selected file IDs and languages.
+  2. The API checks the selection before anything starts, then streams one event each time a file's status changes, and the JSON export at the end.
+  3. For each file, the file's type and size are read again from Drive, never taken from the browser.
+  4. The file is downloaded with a size cap.
+  5. It is read in a worker thread.
+- **How a file is routed.** The decision comes from the file's content (its first bytes), never from its name. A renamed file can't reach the wrong extractor.
+
+  | Content | Read with |
+  |---|---|
+  | PNG or JPEG | OCR |
+  | PDF page with a text layer | PDF parser |
+  | PDF page with fewer than 20 visible characters (scanned or blank) | Rendered at 300 dpi, then OCR |
+  | PDF page at least 80% covered by an image, with fewer than 200 characters (a scan with a "Scanned with…" line on top) | OCR |
+  | Anything else (an HTML error page, a renamed file) | Refused: that file fails with a message |
+
+- **One origin.** In Docker, FastAPI also serves the built page, so the page and the API share one port and need no CORS. In development, Vite forwards `/api` to the backend.
+
+## Technical choices
+
+Each choice records why it was made and what was set aside. Every shipped dependency allows closed-source commercial use; [LICENSES.md](LICENSES.md) lists them all.
+
+### Backend
+
+| Tool | Why | Set aside |
+|---|---|---|
+| **Python 3.12** | The best ecosystem for PDF and OCR work. | |
+| **FastAPI** + **uvicorn** | <ul><li>Async: downloads overlap while files are read.</li><li>Pydantic validates every request.</li><li>OpenAPI docs come for free at `/docs`.</li><li>Dependency injection keeps routes thin and testable.</li></ul> | |
+| **Pydantic v2**, **pydantic-settings** | Typed, validated request models and settings. A bad setting stops the app at startup with a clear message, and the API key is a `SecretStr`, so it never prints. | |
+| **httpx** | Async HTTP client with streaming, so a download is stopped as soon as it passes the size limit. | |
+| **Google Drive API v3 with an API key** | Official and stable. It returns each file's type and size, paginates, and gives clear error codes for private or missing folders. Public folders need no user login, as the brief asks. The key travels in a header, never in a URL. | Scraping Drive's web pages or `gdown`: they break when Google changes its pages, and their errors are vague. OAuth: not needed for public folders. |
+| **pypdfium2** (Google's PDFium) | One library reads the text layer and renders pages to images for OCR. It's fast, and Apache-2.0 / BSD-3-Clause. | PyMuPDF: AGPL-3.0, so a web app built on it must publish its source. pdfplumber: it can't render pages, so a second library would be needed. |
+| **Tesseract 5** | Open source (Apache-2.0), runs on your own machine, and has official Arabic, French and English models. | EasyOCR and PaddleOCR: they pull in PyTorch or Paddle and multi-gigabyte images, too heavy for this POC. Surya: GPL code. Cloud OCR: documents would leave the machine, and the brief prefers self-hosted tools. |
+| **Tesseract called directly**, not through pytesseract | The image goes in through a pipe and the text comes back the same way, so no temporary files are written. The command is injected, so tests can replace it. | pytesseract: its licence is fine, but it adds nothing here. |
+| **Pillow** | Opens PNG and JPEG files and prepares them for OCR: it turns phone photos upright and puts transparent backgrounds on white. It refuses images too large to decode safely. | |
+| **Server-sent events** for live progress | Progress only goes one way, from the server to the page, and SSE does that over plain HTTP. The page reads the stream with `fetch`, because the browser's `EventSource` can't send the selection as a POST body. | WebSockets: two-way, more than needed. Polling: slower, and the server would have to store each batch. |
+| **No database** | A batch lives as long as its stream; the page keeps the results and exports them. Nothing to install or clean up. | A job store (Redis): see [Next steps](#next-steps). |
+
+### Frontend
+
+| Tool | Why | Set aside |
+|---|---|---|
+| **React 19** | The page has real state: the selection, each file's live status and the results. Components keep it manageable. | A single HTML file with a small library: lighter, but harder to keep clean as the states grow. |
+| **TypeScript (strict)** | Its types mirror the API's models, so the page and the API agree on the data, and mistakes show up before the page runs. | |
+| **Vite** | A fast development server, an optimised build, and a proxy to the API in development. | |
+| **No state library, no router** | Two small reducers and four hooks hold the state. The screen follows from the state, so there are no URLs to route. | Redux and React Router: more code without a problem to solve here. |
+| **Self-hosted fonts** (@fontsource), including Noto Naskh Arabic | The page makes no request to a font service, and Arabic results display correctly. | |
+
+### Quality and delivery
+
+| Tool | Why |
+|---|---|
+| **uv** | Installs exactly what `uv.lock` pins, fast, and installs the right Python version. |
+| **ruff**, **mypy** (strict) | Lint, formatting and strict type checks for the backend. |
+| **pytest** + **respx** | <ul><li>Tests run the real PDF parser, the real Tesseract and the real Drive client.</li><li>Only Google is replaced: respx answers its requests, so tests need no key or network.</li><li>Test PDFs and images are built in code.</li></ul> |
+| **Vitest**, **Testing Library**, **ESLint** (strict, type-checked), **Prettier** | Frontend tests in a simulated browser page, driving the page as a user would, plus linting and formatting. |
+| **pre-commit** and **Conventional Commits** | The same checks before each commit, and commit messages that read as a history. |
+| **GitHub Actions** | Every pull request runs: <ul><li>the backend and frontend checks;</li><li>a commit-message check;</li><li>a licence check against an allow-list;</li><li>a Docker build that reads files inside the image.</li></ul> |
+| **Docker**, multi-stage, on **Alpine** | One command runs everything, with Tesseract included. Node only builds the page and is not shipped. Alpine is used because Debian's Tesseract loads a GPL library (libjbig0) and Alpine's doesn't. The image is also smaller. |
+| **Docker Compose** | `docker compose up --build`, with the settings read from `.env` when the container starts, never stored in the image. |
 
 ## Configuration
 
