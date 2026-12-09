@@ -43,3 +43,8 @@ Thumbs.db
 # --- Tooling ---------------------------------------------------------------
 # Local Claude Code config (per-machine skills, agents, settings)
 .claude/
+
+# --- Docker ----------------------------------------------------------------
+# The web page the API serves, when built into the backend folder by hand to try the image's
+# layout without Docker. The image copies its own build there.
+backend/static/
