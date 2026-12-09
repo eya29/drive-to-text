@@ -76,6 +76,7 @@ cd frontend && npm test
 - Nothing is stored on the server: closing the page stops the batch, so export the results first.
 - Limits (configurable): 25 MB per file, 100 files per batch, 500 pages per PDF, 30 of them with OCR.
 - OCR is weaker on photos and low-quality scans, and doesn't read handwriting.
+- A wrong OCR language is caught only when the script differs (Arabic read as English, say): the page is read again with all languages and the file gets a warning. French read as English is not caught.
 - Output is plain text: tables and layout are lost.
 - The API has no login or rate limit, so run it locally or behind a proxy.
 

@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 
 from app.services.extraction.errors import UnsupportedFileError
 from app.services.extraction.images import MAX_IMAGE_PIXELS, load_image
+from app.services.extraction.language_check import CheckedText, ocr_warnings, recognise_checked
 from app.services.extraction.models import ExtractionMethod, ExtractionResult, PageText
 from app.services.extraction.ocr import OcrEngine, OcrLanguage
 from app.services.extraction.pdf import PdfReader
@@ -88,7 +89,7 @@ class ExtractionRouter:
             case FileKind.PDF:
                 pages, warnings = self._read_pdf(content, languages)
             case FileKind.PNG | FileKind.JPEG:
-                pages, warnings = self._read_image(content, languages), []
+                pages, warnings = self._read_image(content, languages)
             case None:
                 raise UnsupportedFileError()
         if not any(page.text for page in pages):
@@ -105,6 +106,7 @@ class ExtractionRouter:
         deadline = self._clock() + self._time_limit_seconds
         pages: list[PageText] = []
         warnings: list[str] = []
+        ocr_results: list[tuple[int, CheckedText]] = []
         skipped: list[int] = []
         ocr_pages = 0
         with PdfReader(content) as pdf:
@@ -124,12 +126,16 @@ class ExtractionRouter:
                     )
                 elif ocr_pages < self._max_ocr_pages:
                     ocr_pages += 1
-                    text = self._ocr_page(pdf, index, languages)
-                    pages.append(PageText(index=index, method=ExtractionMethod.OCR, text=text))
+                    checked = self._ocr_page(pdf, index, languages)
+                    ocr_results.append((index, checked))
+                    pages.append(
+                        PageText(index=index, method=ExtractionMethod.OCR, text=checked.text)
+                    )
                 else:
                     skipped.append(index)
         if skipped:
             warnings.append(self._skipped_pages_warning(skipped))
+        warnings.extend(ocr_warnings(ocr_results, languages, paged=True))
         return pages, warnings
 
     def _needs_ocr(self, pdf: PdfReader, index: int, text: str) -> bool:
@@ -143,9 +149,11 @@ class ExtractionRouter:
         # measuring, as it is slow on drawings made of many shapes.
         return pdf.image_coverage(index) >= SCAN_IMAGE_MIN_COVERAGE
 
-    def _ocr_page(self, pdf: PdfReader, index: int, languages: Sequence[OcrLanguage]) -> str:
+    def _ocr_page(
+        self, pdf: PdfReader, index: int, languages: Sequence[OcrLanguage]
+    ) -> CheckedText:
         image = pdf.render_page(index, dpi=self._ocr_dpi, max_pixels=self._max_image_pixels)
-        return self._ocr.recognise(image, languages)
+        return recognise_checked(self._ocr, image, languages)
 
     def _page_cap_warning(self, page_count: int) -> str:
         return (
@@ -172,10 +180,13 @@ class ExtractionRouter:
             f"from page {first_page}, were skipped. Split the PDF into smaller files to read them."
         )
 
-    def _read_image(self, content: bytes, languages: Sequence[OcrLanguage]) -> list[PageText]:
+    def _read_image(
+        self, content: bytes, languages: Sequence[OcrLanguage]
+    ) -> tuple[list[PageText], list[str]]:
         image = load_image(content, max_pixels=self._max_image_pixels)
-        text = self._ocr.recognise(image, languages)
-        return [PageText(index=0, method=ExtractionMethod.OCR, text=text)]
+        checked = recognise_checked(self._ocr, image, languages)
+        page = PageText(index=0, method=ExtractionMethod.OCR, text=checked.text)
+        return [page], ocr_warnings([(0, checked)], languages, paged=False)
 
 
 def _visible_chars(text: str) -> int:
