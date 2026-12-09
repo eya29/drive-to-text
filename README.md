@@ -14,6 +14,19 @@ cp .env.example .env
 
 The only required value is `DRIVE_API_KEY`, a Google Drive API key. [docs/drive-api-key.md](docs/drive-api-key.md) explains how to create one in about five minutes (no OAuth, no billing). Every other setting (batch size, files processed at once, time and page limits, OCR resolution) has a default, documented in `.env.example`.
 
+## Run with Docker
+
+The quickest way to run the whole app. It needs only [Docker](https://docs.docker.com/get-docker/) with Compose. Tesseract and its language packs come in the image.
+
+```bash
+cp .env.example .env        # then set DRIVE_API_KEY in .env
+docker compose up --build
+```
+
+Open http://localhost:8000. One container serves the web page and the API (with its documentation at `/docs`). The container reads `.env` when it starts, so the API key is never stored in the image. To use another port, change the left side of `"8000:8000"` in `docker-compose.yml`.
+
+The image builds the web page with Node in a first stage, then runs the app on Alpine Linux as a non-root user. Docker reports the container healthy once Tesseract answers with the Arabic, English and French packs (`/api/health/ready`).
+
 ## API
 
 Interactive documentation is served at `/docs` once the API runs.

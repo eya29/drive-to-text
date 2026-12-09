@@ -1,0 +1,17 @@
+# Start the whole app with one command, from the repository root:
+#
+#   cp .env.example .env     then set DRIVE_API_KEY in .env
+#   docker compose up --build
+#
+# Then open http://localhost:8000.
+
+services:
+  app:
+    build: .
+    image: drive-to-text
+    # The settings, DRIVE_API_KEY included. Read when the container starts, never baked into
+    # the image.
+    env_file: .env
+    ports:
+      - "8000:8000"
+    restart: unless-stopped

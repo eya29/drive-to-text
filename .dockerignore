@@ -1,0 +1,21 @@
+# Only what the image needs is sent to Docker: everything is left out, then each input is let
+# back in. So .env (the API key), local notes and build output can never end up in the image.
+*
+
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/app/
+
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/public/
+!frontend/src/
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+
+# Inside what was let back in: caches and tests, which the image does not run.
+**/__pycache__/
+frontend/src/test/
+frontend/src/**/*.test.ts
+frontend/src/**/*.test.tsx

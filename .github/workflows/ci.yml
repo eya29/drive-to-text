@@ -119,3 +119,105 @@ jobs:
         run: npm test
       - name: build
         run: npm run build
+
+  licences:
+    name: Licences (allow-list)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only what ships is checked: the runtime dependencies, never the dev tools. An allow-list,
+    # not a block-list: a licence nobody has reviewed fails the build until LICENSES.md covers
+    # it and it is added here.
+    env:
+      PYTHON_LICENCES: "Apache-2.0;BSD-3-Clause;MIT;MIT License;MIT-CMU;PSF-2.0;Mozilla Public License 2.0 (MPL 2.0);BSD-3-Clause, Apache-2.0, dependency licenses"
+      FRONTEND_LICENCES: "MIT;OFL-1.1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.10.x"
+          working-directory: backend
+          enable-cache: true
+      # The project itself is MIT, like the repository, so it is left out of the check.
+      - name: Python runtime dependencies
+        working-directory: backend
+        run: |
+          uv sync --locked --no-dev
+          uvx --from pip-licenses==5.5.5 pip-licenses --python .venv/bin/python \
+            --ignore-packages drive-to-text-backend --allow-only "$PYTHON_LICENCES"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # npm query lists the packages the page ships, with the licence each one declares.
+      - name: Frontend runtime dependencies
+        working-directory: frontend
+        run: |
+          npm ci
+          refused=$(npm query .prod | jq --raw-output --arg allowed "$FRONTEND_LICENCES" \
+            '.[] | select(.license | IN($allowed | split(";")[]) | not)
+                 | "\(.name)@\(.version): \(.license)"')
+          if [ -n "$refused" ]; then
+            echo "::error::Licences not on the allow-list (see LICENSES.md):"
+            echo "$refused"
+            exit 1
+          fi
+
+  docker:
+    name: Docker image (build, read files, start)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: docker build --tag drive-to-text:ci .
+      # The backend job tests on Ubuntu (glibc); the image is Alpine (musl), with its own
+      # Tesseract build. So the image itself reads a PNG and a PDF with a scanned page, using
+      # the PDF builder from the tests (mounted read-only, not part of the image).
+      - name: Read an image and a PDF inside the image
+        run: |
+          docker run --rm --interactive --volume "$PWD/backend/tests:/app/tests:ro" \
+            --entrypoint python drive-to-text:ci - <<'EOF'
+          from PIL import Image, ImageDraw, ImageFont
+
+          from app.services.extraction.models import ExtractionMethod
+          from app.services.extraction.ocr import OcrLanguage
+          from app.services.extraction.router import ExtractionRouter
+          from app.services.extraction.tesseract import TesseractOcrEngine
+          from tests.image_factory import encode
+          from tests.pdf_factory import make_pdf
+
+          # A US Letter page scanned at 200 dpi, with a line of text near the top.
+          scan = Image.new("L", (1700, 2200), "white")
+          font = ImageFont.load_default(60)
+          ImageDraw.Draw(scan).text((100, 150), "Invoice number 2026", fill="black", font=font)
+          router = ExtractionRouter(TesseractOcrEngine())
+
+          image = router.extract(encode(scan, "PNG"), [OcrLanguage.ENGLISH])
+          assert image.method is ExtractionMethod.OCR, image
+          assert "Invoice" in image.text, image
+          pdf = router.extract(make_pdf(["Typed cover page of the report", scan]), [OcrLanguage.ENGLISH])
+          assert pdf.method is ExtractionMethod.PDF_PARSER_AND_OCR, pdf
+          assert "Invoice" in pdf.pages[1].text, pdf
+          print("Read in the image:", image.text, "|", pdf.text.replace("\n", " "))
+          EOF
+      # The image must start and report healthy: Tesseract and its three languages work. A
+      # placeholder key is enough, since nothing here calls Google.
+      - name: Start and wait until healthy
+        run: |
+          docker run --detach --name app --publish 8000:8000 \
+            --env DRIVE_API_KEY=ci-placeholder drive-to-text:ci
+          for attempt in $(seq 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' app)
+            if [ "$status" != starting ]; then break; fi
+            sleep 2
+          done
+          if [ "$status" != healthy ]; then
+            echo "::error::The container is $status after $attempt checks"
+            docker logs app
+            exit 1
+          fi
+      - name: Serves the page and the API
+        run: |
+          curl --fail --silent http://localhost:8000/ | grep --quiet '<title>Drive-to-Text</title>'
+          curl --fail --silent http://localhost:8000/api/health/ready

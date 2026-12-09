@@ -39,7 +39,7 @@ pypdfium2 ships a compiled PDFium (BSD-3-Clause / Apache-2.0) together with the 
 | libyuv | BSD-3-Clause |
 | LLVM libc | Apache-2.0 with LLVM Exceptions |
 
-The table covers the wheels this project uses: manylinux (the Docker image and CI) and Windows (checked on a development install). The wheel's `musl` and `android` licence folders (libgcc, libunwind and others) apply to other platforms' builds. The `v8_xfa` folder (V8 and its libraries) applies only to PDFium builds with JavaScript and XFA forms enabled; this build has neither.
+The table covers the wheels this project uses: musllinux (the Docker image, checked in the built image), manylinux (CI) and Windows (checked on a development install). The musllinux wheel also bundles libgcc and libstdc++, under GPL-3.0 with the GCC Runtime Library Exception, which allows linking them into closed-source software; its `pbin_musl` folder holds musl's licence (MIT). The `android` folder applies to Android builds only. The `v8_xfa` folder (V8 and its libraries) applies only to PDFium builds with JavaScript and XFA forms enabled; this build has neither.
 
 ### Inside the Pillow wheel
 
@@ -57,6 +57,7 @@ Pillow's wheels ship compiled image libraries. Their licence texts are installed
 | HarfBuzz, raqm, Little CMS, Brotli | MIT |
 | xz (liblzma) | 0BSD |
 | libxcb (Linux wheels, screen capture only) | MIT (X11) |
+| libbsd, libmd (musllinux wheel, the Docker image) | BSD-3-Clause, BSD-2-Clause, ISC, public domain |
 
 Two copyleft libraries appear in Pillow's SBOM (`pillow-*.dist-info/sboms/`) but are **not shipped** in the wheels:
 - **libimagequant** (GPL-3.0) is not compiled in; `PIL.features.check("libimagequant")` returns `False`.
@@ -88,7 +89,37 @@ Installed with the operating system's package manager, not through `uv.lock`. Th
 | Tesseract language data (`eng`, `fra`, `ara`) | Apache-2.0 | Yes | Trained models from the `tessdata` repositories |
 | Leptonica | BSD-2-Clause | Yes | Image library Tesseract is built on |
 
-The system libraries that come with Tesseract in the Docker image are reviewed with the image itself.
+## Runtime: the Docker image
+
+The image runs on `python:3.12-alpine3.25`, the official Python image on Alpine Linux, with the Tesseract packages above added by `apk`. The licences below are the ones Alpine's package metadata declares (`apk list --installed`), checked against what Tesseract and the app actually load.
+
+**Why Alpine and not Debian:** on Debian, Tesseract's image library (Leptonica) loads libtiff, which is built with libjbig0, a GPL-2.0-or-later library. It would be loaded every time Tesseract runs. Alpine builds libtiff without JBIG, so nothing GPL is linked into Tesseract.
+
+Packages added with Tesseract (42):
+
+| Libraries | Licence | Commercial use |
+|---|---|---|
+| tesseract-ocr, tesseract-ocr-data-ara, -eng, -fra | Apache-2.0 | Yes |
+| leptonica | BSD-2-Clause (Alpine lists it as "custom") | Yes |
+| tiff | libtiff (BSD-style) | Yes |
+| libjpeg-turbo, libpng, giflib, libwebp, libwebpmux, libsharpyuv, zstd-libs, brotli-libs, pcre2, libbsd, libmd, libexpat, libeconf | BSD, MIT, IJG, Libpng, zlib (zstd: BSD-3-Clause option) | Yes |
+| harfbuzz, fontconfig, pixman, libx11, libxcb, libxau, libxdmcp, libxext, libxft, libxrender, icu-libs, icu-data-en | MIT, X11, ICU | Yes |
+| freetype | FTL or GPL-2.0-or-later: the FTL option applies | Yes |
+| cairo, graphite2 | LGPL-2.1-or-later or MPL-1.1 | Yes |
+| pango, glib, fribidi, libblkid, libmount | LGPL-2.1-or-later | Yes, loaded as shared libraries and unmodified |
+| libgcc, libstdc++, libgomp | GPL-3.0 with the GCC Runtime Library Exception (Alpine lists GPL-2.0-or-later and LGPL-2.1-or-later) | Yes: the exception allows closed-source software to use them |
+
+Tesseract itself links only tesseract, leptonica, tiff, libwebp (with libwebpmux and libsharpyuv), giflib, libjpeg-turbo, libpng, zstd, zlib, musl and the GCC runtime libraries (`ldd /usr/bin/tesseract`). The others come with Alpine's Tesseract package for its text rendering and are not loaded when it reads an image.
+
+The base image (38 packages) carries the usual operating-system parts: musl (MIT), OpenSSL (Apache-2.0), SQLite (public domain), zlib, ncurses, tzdata, and also programs and libraries under GPL:
+- **BusyBox, apk-tools, scanelf, alpine-baselayout** (GPL-2.0): separate programs, not linked to the app. The app and its health check never run them.
+- **readline and gdbm** (GPL-3.0-or-later): used only by Python's interactive shell and by its `dbm.gnu` module, which the app never imports. A running container's app process has neither loaded (checked in `/proc/<pid>/maps`).
+
+Shipping these unchanged alongside the app is aggregation, which the GPL allows; their source is available from Alpine. Any Python base image, Debian's included, has the same parts.
+
+The image also holds the `uv` binary (MIT or Apache-2.0), used to install the locked dependencies while the image is built.
+
+The first build stage, `node:24-slim`, only builds the web page. Node, npm and the frontend's development tools stay in that stage and are not in the image.
 
 ## Runtime: transitive dependencies
 
@@ -130,6 +161,8 @@ Used for linting, type checking and tests. They are never part of the running ap
 | @testing-library/react, @testing-library/user-event, @testing-library/jest-dom | MIT | Drive the interface in tests as a user would |
 | eslint, @eslint/js, typescript-eslint, eslint-plugin-react-hooks, globals | MIT | Frontend linting |
 | prettier | MIT | Frontend formatting |
+| pip-licenses | MIT | CI only: checks the licence of every Python package the app ships against an allow-list |
+| jq | MIT | CI only, already on GitHub's runners: checks the frontend's shipped packages against an allow-list |
 | lightningcss (through vite) | MPL-2.0 | Processes the CSS during the build. Not shipped: only its output is, and MPL-2.0 does not extend to that output |
 | caniuse-lite (through the build tools) | CC-BY-4.0 | Browser support data read during the build. Not shipped |
 
@@ -142,6 +175,7 @@ The frontend's development tools pull in about 230 packages in all. Apart from t
 | PyMuPDF / pymupdf4llm | AGPL-3.0 (or paid Artifex licence) | Network copyleft: a web app built on it must publish its full source to its users, which rules out closed-source commercial use without buying a licence. pypdfium2 covers the same needs (text layer, page rendering) under permissive licences |
 | pytesseract | Apache-2.0 | Licence is fine, but not needed. Calling Tesseract directly passes the image through a pipe instead of temporary files, and keeps the command path injectable instead of a module-level global |
 | pdfplumber | MIT | Licence is fine, but it is built on pdfminer.six and uses pypdfium2 itself to render pages, so it would add a second PDF parser on top of pypdfium2 for no gain here. Slower on large documents |
+| `python:3.12-slim` (Debian) as the Docker base image | Tesseract's libtiff loads libjbig0, GPL-2.0-or-later | A GPL library loaded at runtime. The Alpine image has no JBIG, and is also smaller (414 MB instead of 544 MB) with the same results |
 
 ## External services
 
