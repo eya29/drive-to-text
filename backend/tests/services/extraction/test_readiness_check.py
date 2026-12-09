@@ -1,22 +1,29 @@
-"""OcrReadinessCheck: what it reports, how long it trusts an answer, and one check at a time."""
+"""OcrReadinessCheck with the real Tesseract: what it reports, and how long it trusts an answer.
+
+Tesseract's install is changed for real (a folder with only the English pack), and the clock
+is moved by hand, since a test can't wait 30 seconds. The two tests of probes arriving at
+once hold the check with a checker that waits until released: the only way to keep a check
+running on demand.
+"""
 
 import asyncio
-import subprocess
 import threading
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
 
 from app.services.extraction.ocr import OcrLanguage
 from app.services.extraction.readiness import OcrReadinessCheck
 from app.services.extraction.tesseract import TesseractOcrEngine
-from tests.fakes import FakeRunner
+from tests.ocr_support import TESSDATA_VARIABLE, installed_tessdata, requires_tesseract
 
-ALL_PACKS = b"List of available languages (3):\nara\neng\nfra\n"
+pytestmark = pytest.mark.anyio
+
 CACHE_SECONDS = 30.0
 
 
-class FakeClock:
+class ManualClock:
     def __init__(self) -> None:
         self.now = 1000.0
 
@@ -25,23 +32,16 @@ class FakeClock:
 
 
 @pytest.fixture
-def runner() -> FakeRunner:
-    return FakeRunner(stdout=ALL_PACKS)
+def clock() -> ManualClock:
+    return ManualClock()
 
 
 @pytest.fixture
-def clock() -> FakeClock:
-    return FakeClock()
+def readiness(clock: ManualClock) -> OcrReadinessCheck:
+    return OcrReadinessCheck(TesseractOcrEngine(), cache_seconds=CACHE_SECONDS, clock=clock)
 
 
-@pytest.fixture
-def readiness(runner: FakeRunner, clock: FakeClock) -> OcrReadinessCheck:
-    return OcrReadinessCheck(
-        TesseractOcrEngine(run=runner), cache_seconds=CACHE_SECONDS, clock=clock
-    )
-
-
-@pytest.mark.anyio
+@requires_tesseract
 async def test_ready_when_every_language_pack_is_installed(readiness: OcrReadinessCheck) -> None:
     status = await readiness.check()
 
@@ -49,53 +49,75 @@ async def test_ready_when_every_language_pack_is_installed(readiness: OcrReadine
     assert status.problem is None
 
 
+@requires_tesseract
+@pytest.mark.usefixtures("only_english_installed")
+async def test_reports_a_missing_language_pack(readiness: OcrReadinessCheck) -> None:
+    status = await readiness.check()
+
+    assert not status.is_ready
+    assert status.problem is not None
+    assert "the language data for fra, ara is missing" in status.problem
+
+
 @pytest.mark.parametrize(
-    ("runner_answer", "problem"),
+    ("engine", "problem"),
     [
-        pytest.param(FakeRunner(stdout=b"List (2):\neng\nfra\n"), "ara", id="missing-pack"),
-        pytest.param(FakeRunner(error=FileNotFoundError()), "not installed", id="no-tesseract"),
         pytest.param(
-            FakeRunner(error=subprocess.TimeoutExpired("tesseract", 10)), "in time", id="hung"
+            TesseractOcrEngine(command="tesseract-that-does-not-exist"),
+            "Tesseract is not installed",
+            id="no-tesseract",
+        ),
+        pytest.param(
+            TesseractOcrEngine(timeout_seconds=0.001),
+            "did not list its language packs",
+            id="hung",
+            marks=requires_tesseract,  # the real Tesseract, stopped by its timeout
         ),
     ],
 )
-@pytest.mark.anyio
-async def test_reports_why_ocr_cant_run(runner_answer: FakeRunner, problem: str) -> None:
-    status = await OcrReadinessCheck(TesseractOcrEngine(run=runner_answer)).check()
+async def test_reports_why_ocr_cant_run(engine: TesseractOcrEngine, problem: str) -> None:
+    status = await OcrReadinessCheck(engine).check()
 
     assert not status.is_ready
     assert status.problem is not None
     assert problem in status.problem
 
 
-@pytest.mark.anyio
+@requires_tesseract
 async def test_an_answer_is_reused_until_it_is_too_old(
-    readiness: OcrReadinessCheck, runner: FakeRunner, clock: FakeClock
+    readiness: OcrReadinessCheck,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    await readiness.check()
+    assert (await readiness.check()).is_ready
+    monkeypatch.setenv(TESSDATA_VARIABLE, str(tmp_path))  # every pack is now gone
+
     clock.now += CACHE_SECONDS - 1
-    await readiness.check()
-    assert len(runner.calls) == 1
+    assert (await readiness.check()).is_ready  # the cached answer
 
     clock.now += 1
-    await readiness.check()
-    assert len(runner.calls) == 2
+    assert not (await readiness.check()).is_ready  # checked again
 
 
-@pytest.mark.anyio
+@requires_tesseract
 async def test_a_fixed_install_is_reported_ready_once_the_cache_expires(
-    readiness: OcrReadinessCheck, runner: FakeRunner, clock: FakeClock
+    readiness: OcrReadinessCheck,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    runner.error = FileNotFoundError()
+    packs = installed_tessdata()
+    monkeypatch.setenv(TESSDATA_VARIABLE, str(tmp_path))
     assert not (await readiness.check()).is_ready
 
-    runner.error = None
+    monkeypatch.setenv(TESSDATA_VARIABLE, str(packs))  # the packs are installed again
     clock.now += CACHE_SECONDS
 
     assert (await readiness.check()).is_ready
 
 
-class SlowChecker:
+class HeldChecker:
     """Holds every check until released, counting how many run at once."""
 
     def __init__(self) -> None:
@@ -112,9 +134,8 @@ class SlowChecker:
         self.running -= 1
 
 
-@pytest.mark.anyio
 async def test_probes_that_arrive_together_share_one_check() -> None:
-    checker = SlowChecker()
+    checker = HeldChecker()
     readiness = OcrReadinessCheck(checker)
 
     probes = [asyncio.create_task(readiness.check()) for _ in range(5)]
@@ -127,9 +148,8 @@ async def test_probes_that_arrive_together_share_one_check() -> None:
     assert checker.most_running == 1
 
 
-@pytest.mark.anyio
 async def test_a_probe_that_gives_up_does_not_drop_the_check() -> None:
-    checker = SlowChecker()
+    checker = HeldChecker()
     readiness = OcrReadinessCheck(checker)
 
     impatient = asyncio.create_task(readiness.check())

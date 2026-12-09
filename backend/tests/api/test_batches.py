@@ -1,4 +1,7 @@
-"""POST /api/batches: the stream of file statuses, the export, and batches that can't start."""
+"""POST /api/batches: the stream of file statuses, the export, and batches that can't start.
+
+The batch runs for real on PDFs that respx serves as Google Drive would.
+"""
 
 import asyncio
 import json
@@ -8,18 +11,14 @@ from datetime import datetime
 from typing import Any
 
 import pytest
+import respx
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import Services, get_services
 from app.main import create_app
-from app.services.drive.errors import FileTooLargeError
-from tests.fakes import FakeExtractor, FakeSource
+from tests.drive_files import DriveFiles, file_id, report_text
 
 ALL_LANGUAGES = ["ara", "fra", "eng"]
-
-
-def _file_id(number: int) -> str:
-    return f"1FileId{number:04d}AbCdEfGhIjKl"
 
 
 @dataclass(frozen=True)
@@ -48,61 +47,72 @@ def _post_batch(client: TestClient, body: dict[str, Any]) -> list[Event]:
 
 
 def _selection(*numbers: int) -> list[dict[str, str]]:
-    return [{"id": _file_id(number)} for number in numbers]
+    return [{"id": file_id(number)} for number in numbers]
 
 
-def test_streams_each_files_status_then_the_export(client: TestClient) -> None:
-    events = _post_batch(client, {"files": _selection(1, 2), "languages": ["fra", "eng"]})
+def _serve(drive_files: DriveFiles, *numbers: int) -> list[dict[str, str]]:
+    """Serve a readable PDF for each number, and return the selection that picks them."""
+    for number in numbers:
+        drive_files.add(file_id(number))
+    return _selection(*numbers)
+
+
+def test_streams_each_files_status_then_the_export(
+    client: TestClient, drive_files: DriveFiles
+) -> None:
+    events = _post_batch(client, {"files": _serve(drive_files, 1, 2), "languages": ["fra", "eng"]})
 
     file_events = [event for event in events if event.name == "file"]
     assert [event.data["status"] for event in file_events[:2]] == ["pending", "pending"]
     for number in (1, 2):
-        statuses = [e.data["status"] for e in file_events if e.data["file_id"] == _file_id(number)]
+        statuses = [e.data["status"] for e in file_events if e.data["file_id"] == file_id(number)]
         assert statuses == ["pending", "processing", "done"]
     assert events[-1].name == "complete"
     assert len(events) == 7  # 3 events per file, then the export
 
 
-def test_a_done_event_carries_the_text_page_by_page(client: TestClient) -> None:
-    events = _post_batch(client, {"files": _selection(1)})
+def test_a_done_event_carries_the_text_page_by_page(
+    client: TestClient, drive_files: DriveFiles
+) -> None:
+    events = _post_batch(client, {"files": _serve(drive_files, 1)})
 
     done = next(e.data for e in events if e.name == "file" and e.data["status"] == "done")
-    name = f"{_file_id(1)}.pdf"  # FakeSource names files after their id; their text is the name
+    text = report_text(file_id(1))
     assert done == {
-        "file_id": _file_id(1),
+        "file_id": file_id(1),
         "status": "done",
-        "name": name,
+        "name": f"{file_id(1)}.pdf",
         "kind": "pdf",
         "method": "pdf_parser",
-        "text": name,
-        "pages": [{"page": 1, "method": "pdf_parser", "text": name}],
+        "text": text,
+        "pages": [{"page": 1, "method": "pdf_parser", "text": text}],
         "warnings": [],
         "error": None,
     }
 
 
 def test_the_export_keeps_the_selection_order_and_counts_the_outcomes(
-    client: TestClient, source: FakeSource, services: Services
+    client: TestClient, drive_files: DriveFiles, services: Services
 ) -> None:
-    source.download_errors[_file_id(2)] = FileTooLargeError(1000, 5000)
+    selection = _serve(drive_files, 3, 2, 1)
+    drive_files.add(file_id(2), size=5_000_000)  # above the 1 MB limit of these tests
 
-    events = _post_batch(client, {"files": _selection(3, 2, 1)})
+    events = _post_batch(client, {"files": selection})
 
     export = events[-1].data
-    assert [file["file_id"] for file in export["files"]] == [_file_id(n) for n in (3, 2, 1)]
+    assert [file["file_id"] for file in export["files"]] == [file_id(n) for n in (3, 2, 1)]
     assert [file["status"] for file in export["files"]] == ["done", "failed", "done"]
     assert (export["total"], export["done"], export["failed"]) == (3, 2, 1)
-    assert export["files"][1]["error"] == str(FileTooLargeError(1000, 5000))
+    assert export["files"][1]["error"].startswith("This file is 5.0 MB, above the 1.0 MB limit")
     assert datetime.fromisoformat(export["generated_at"]) == services.clock()
 
 
 def test_all_three_languages_are_used_when_none_are_given(
-    client: TestClient, extractor: FakeExtractor
+    client: TestClient, drive_files: DriveFiles
 ) -> None:
-    events = _post_batch(client, {"files": _selection(1)})
+    events = _post_batch(client, {"files": _serve(drive_files, 1)})
 
     assert events[-1].data["languages"] == ALL_LANGUAGES
-    assert [list(languages) for languages in extractor.languages] == [ALL_LANGUAGES]
 
 
 @pytest.mark.parametrize(
@@ -121,14 +131,14 @@ def test_all_three_languages_are_used_when_none_are_given(
     ],
 )
 def test_a_batch_that_cant_start_gets_an_error_answer_not_a_stream(
-    client: TestClient, source: FakeSource, body: dict[str, Any], message: str
+    client: TestClient, respx_mock: respx.MockRouter, body: dict[str, Any], message: str
 ) -> None:
     response = client.post("/api/batches", json=body)
 
     assert response.status_code == 400
     assert response.headers["content-type"] == "application/json"
     assert message in response.json()["detail"]
-    assert source.downloads == []
+    assert not respx_mock.calls  # Google was never asked
 
 
 @pytest.mark.parametrize(
@@ -169,26 +179,29 @@ def test_the_api_docs_show_batch_errors_as_json(status: str) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_client_that_leaves_stops_the_batch(services: Services, source: FakeSource) -> None:
+async def test_a_client_that_leaves_stops_the_batch(
+    services: Services, drive_files: DriveFiles
+) -> None:
     # TestClient reads whole responses, so the app is called directly, as a server would.
-    source.gate = asyncio.Event()  # never set: downloads wait until cancelled
+    selection = _serve(drive_files, 1, 2)
+    drive_files.gate = asyncio.Event()  # never set: downloads wait until cancelled
     app = create_app()
     app.dependency_overrides[get_services] = lambda: services
-    body = json.dumps({"files": _selection(1, 2)}).encode()
+    body = json.dumps({"files": selection}).encode()
     request_sent = False
-    client_left = asyncio.Event()
 
     async def receive() -> dict[str, Any]:
         nonlocal request_sent
         if not request_sent:
             request_sent = True
             return {"type": "http.request", "body": body, "more_body": False}
-        await client_left.wait()
+        # The tab is closed once both files are downloading: each first fetches its details
+        # from Drive, so a disconnect sent earlier could find one still doing that.
+        await drive_files.wait_until(lambda: drive_files.active == 2)
         return {"type": "http.disconnect"}
 
-    async def send(message: MutableMapping[str, Any]) -> None:
-        if b'"status":"processing"' in message.get("body", b""):
-            client_left.set()  # the tab is closed while files are downloading
+    async def send(_message: MutableMapping[str, Any]) -> None:
+        """The response is not read: only the disconnect matters."""
 
     scope = {
         "type": "http",
@@ -206,4 +219,7 @@ async def test_a_client_that_leaves_stops_the_batch(services: Services, source: 
     }
     await asyncio.wait_for(app(scope, receive, send), timeout=5)
 
-    assert source.cancelled == 2  # both downloads stopped
+    # The stream may have been paused between two events when the client left. Then the
+    # batch stops as the abandoned stream is closed, a moment after the response ends.
+    await asyncio.wait_for(drive_files.wait_until(lambda: drive_files.cancelled == 2), timeout=5)
+    assert drive_files.active == 0  # both downloads stopped

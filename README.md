@@ -73,7 +73,7 @@ npm run dev
 npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
 ```
 
-The OCR tests run the real Tesseract on images drawn in the test code. Without Tesseract they are skipped locally, but CI always runs them.
+Tests replace only Google Drive, whose answers [respx](https://lundberg.github.io/respx/) serves to the real Drive client: everything else runs for real, Tesseract included, on PDFs and images drawn in the test code. The tests that need Tesseract are skipped on a machine without it, but CI always runs them.
 
 Tests that call the real Drive API are skipped by default. To run them, export `DRIVE_API_KEY` and `DRIVE_TEST_FOLDER_URL` in your shell (the test does not read `.env`), then run `uv run pytest -m live`. See [docs/drive-api-key.md](docs/drive-api-key.md#3-check-the-key).
 

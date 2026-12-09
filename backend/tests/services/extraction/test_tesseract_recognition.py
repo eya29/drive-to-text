@@ -26,10 +26,6 @@ def engine() -> TesseractOcrEngine:
     return TesseractOcrEngine()
 
 
-def test_every_supported_language_is_installed(engine: TesseractOcrEngine) -> None:
-    engine.check_languages(list(OcrLanguage))
-
-
 def test_reads_english(engine: TesseractOcrEngine) -> None:
     image = text_image(["Invoice number 2026", "Total amount paid"])
 

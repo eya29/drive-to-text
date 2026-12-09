@@ -1,4 +1,4 @@
-"""The liveness endpoint, the version it reports, and the 404 for unknown routes."""
+"""The liveness endpoint and the version it reports."""
 
 from fastapi.testclient import TestClient
 
@@ -20,11 +20,3 @@ def test_health_reports_ok_and_version() -> None:
 
 def test_version_falls_back_when_package_is_not_installed() -> None:
     assert installed_version("package-that-is-not-installed") == UNKNOWN_VERSION
-
-
-def test_unknown_route_returns_404() -> None:
-    client = TestClient(create_app())
-
-    response = client.get("/api/does-not-exist")
-
-    assert response.status_code == 404

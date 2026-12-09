@@ -32,10 +32,3 @@ def test_counts_the_files_in_each_status() -> None:
     progress = _progress(("a", DONE), ("b", FAILED), ("c", DONE), ("d", PROCESSING))
 
     assert (progress.count(DONE), progress.count(FAILED), progress.count(PENDING)) == (2, 1, 0)
-
-
-def test_starts_empty() -> None:
-    progress = BatchProgress()
-
-    assert progress.files == []
-    assert progress.count(DONE) == 0

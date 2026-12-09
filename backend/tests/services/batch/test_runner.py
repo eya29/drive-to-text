@@ -1,4 +1,8 @@
-"""BatchRunner with a fake file source and a fake extractor: statuses, isolation, limits."""
+"""BatchRunner with the real Drive client and the real extraction router.
+
+Only Google is replaced: respx serves each file's metadata and content (tests.drive_files).
+Files are PDFs with a text layer, so no test here waits for OCR.
+"""
 
 import asyncio
 import logging
@@ -6,7 +10,9 @@ import threading
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
 
+import httpx
 import pytest
+import respx
 
 from app.services.batch.errors import (
     EmptyBatchError,
@@ -16,38 +22,59 @@ from app.services.batch.errors import (
 )
 from app.services.batch.models import FileRequest, FileStatus, FileUpdate
 from app.services.batch.runner import BatchRunner
-from app.services.drive.errors import FileNotAccessibleError, FileTooLargeError
-from app.services.extraction.errors import CorruptPdfError, OcrFailedError
+from app.services.drive.client import DriveClient
+from app.services.drive.errors import (
+    FileNotAccessibleError,
+    FileTooLargeError,
+    UnexpectedDriveResponseError,
+)
+from app.services.drive.models import SupportedMimeType
+from app.services.extraction.errors import CorruptPdfError, UnsupportedFileError
+from app.services.extraction.models import ExtractionMethod, ExtractionResult
 from app.services.extraction.ocr import OcrLanguage
-from tests.fakes import FakeExtractor, FakeSource
+from app.services.extraction.router import ExtractionRouter
+from app.services.extraction.tesseract import TesseractOcrEngine
+from tests.drive_files import DriveFiles, file_id, report_text
 
 pytestmark = pytest.mark.anyio
 
 LANGUAGES = (OcrLanguage.FRENCH, OcrLanguage.ENGLISH)
-MAX_FILE_BYTES = 1000
-
-
-def _file_id(number: int) -> str:
-    return f"1FileId{number:04d}AbCdEfGhIjKl"
+MAX_FILE_BYTES = 1_000_000
+RESOURCE_KEYS_HEADER = "X-Goog-Drive-Resource-Keys"
 
 
 @pytest.fixture
-def source() -> FakeSource:
-    return FakeSource()
+def http_client() -> httpx.AsyncClient:
+    # Never closed: respx answers every request, so it never opens a connection.
+    return httpx.AsyncClient()
 
 
 @pytest.fixture
-def extractor() -> FakeExtractor:
-    return FakeExtractor()
+def drive(http_client: httpx.AsyncClient) -> DriveClient:
+    return DriveClient(http_client, "test-api-key")
 
 
 @pytest.fixture
-def runner(source: FakeSource, extractor: FakeExtractor) -> BatchRunner:
-    return BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES)
+def extractor() -> ExtractionRouter:
+    return ExtractionRouter(TesseractOcrEngine())
 
 
-def _requests(count: int) -> list[FileRequest]:
-    return [FileRequest(id=_file_id(number)) for number in range(count)]
+@pytest.fixture
+def drive_files(respx_mock: respx.MockRouter) -> DriveFiles:
+    return DriveFiles(respx_mock)
+
+
+@pytest.fixture
+def runner(drive: DriveClient, extractor: ExtractionRouter) -> BatchRunner:
+    return BatchRunner(drive, extractor, max_file_bytes=MAX_FILE_BYTES)
+
+
+def _serve(drive_files: DriveFiles, count: int) -> list[FileRequest]:
+    """Serve `count` readable files and return the requests that select them."""
+    requests = [FileRequest(id=file_id(number)) for number in range(count)]
+    for request in requests:
+        drive_files.add(request.id)
+    return requests
 
 
 async def _collect(runner: BatchRunner, files: Sequence[FileRequest]) -> list[FileUpdate]:
@@ -59,8 +86,10 @@ def _final(updates: list[FileUpdate]) -> dict[str, FileUpdate]:
     return {update.file_id: update for update in updates if update.status.is_final}
 
 
-async def test_every_file_is_pending_first_then_processing_then_done(runner: BatchRunner) -> None:
-    files = _requests(3)
+async def test_every_file_is_pending_first_then_processing_then_done(
+    runner: BatchRunner, drive_files: DriveFiles
+) -> None:
+    files = _serve(drive_files, 3)
 
     updates = await _collect(runner, files)
 
@@ -70,23 +99,25 @@ async def test_every_file_is_pending_first_then_processing_then_done(runner: Bat
         assert statuses == [FileStatus.PENDING, FileStatus.PROCESSING, FileStatus.DONE]
 
 
-async def test_done_file_carries_its_name_and_text(runner: BatchRunner) -> None:
-    file_id = _file_id(1)
+async def test_done_file_carries_its_name_and_text(
+    runner: BatchRunner, drive_files: DriveFiles
+) -> None:
+    [file] = _serve(drive_files, 1)
 
-    updates = await _collect(runner, [FileRequest(id=file_id)])
+    done = _final(await _collect(runner, [file]))[file.id]
 
-    done = _final(updates)[file_id]
-    assert done.name == f"{file_id}.pdf"
+    assert done.name == f"{file.id}.pdf"
     assert done.result is not None
-    assert done.result.text == f"{file_id}.pdf"
+    assert done.result.method is ExtractionMethod.PDF_PARSER
+    assert done.result.text == report_text(file.id)
     assert done.error is None
 
 
-async def test_a_failed_download_does_not_stop_the_other_files(
-    runner: BatchRunner, source: FakeSource
+async def test_a_failed_file_does_not_stop_the_other_files(
+    runner: BatchRunner, drive_files: DriveFiles
 ) -> None:
-    files = _requests(3)
-    source.download_errors[files[1].id] = FileTooLargeError(MAX_FILE_BYTES, 5000)
+    files = _serve(drive_files, 3)
+    drive_files.add(files[1].id, size=MAX_FILE_BYTES + 1)
 
     final = _final(await _collect(runner, files))
 
@@ -96,143 +127,104 @@ async def test_a_failed_download_does_not_stop_the_other_files(
         FileStatus.DONE,
     ]
     failed = final[files[1].id]
-    assert failed.error == str(FileTooLargeError(MAX_FILE_BYTES, 5000))
+    assert failed.error == str(FileTooLargeError(MAX_FILE_BYTES, MAX_FILE_BYTES + 1))
     assert failed.name == f"{files[1].id}.pdf"
     assert failed.result is None
 
 
 async def test_a_file_drive_cannot_find_fails_without_a_name(
-    runner: BatchRunner, source: FakeSource
+    runner: BatchRunner, drive_files: DriveFiles
 ) -> None:
-    [file] = _requests(1)
-    source.lookup_errors[file.id] = FileNotAccessibleError()
+    missing = file_id(1)
+    drive_files.answer(missing, httpx.Response(404))
 
-    failed = _final(await _collect(runner, [file]))[file.id]
+    failed = _final(await _collect(runner, [FileRequest(id=missing)]))[missing]
 
     assert failed.status is FileStatus.FAILED
     assert failed.name is None
     assert failed.error == str(FileNotAccessibleError())
-    assert source.downloads == []
+    assert drive_files.downloads == []
 
 
+@pytest.mark.parametrize(
+    ("content", "mime_type", "error"),
+    [
+        pytest.param(
+            b"%PDF-1.7\nnot a real pdf", SupportedMimeType.PDF, CorruptPdfError(), id="pdf"
+        ),
+        # An AVIF photo renamed to .png: Drive calls it a PNG, its content says otherwise.
+        pytest.param(
+            b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00",
+            SupportedMimeType.PNG,
+            UnsupportedFileError(),
+            id="renamed-image",
+        ),
+    ],
+)
 async def test_a_file_that_cannot_be_read_fails_with_the_reason(
-    runner: BatchRunner, extractor: FakeExtractor
+    runner: BatchRunner,
+    drive_files: DriveFiles,
+    content: bytes,
+    mime_type: SupportedMimeType,
+    error: Exception,
 ) -> None:
-    [file] = _requests(1)
-    extractor.errors[f"{file.id}.pdf".encode()] = CorruptPdfError()
+    identifier = file_id(1)
+    drive_files.add(identifier, content=content, mime_type=mime_type)
 
-    failed = _final(await _collect(runner, [file]))[file.id]
+    failed = _final(await _collect(runner, [FileRequest(id=identifier)]))[identifier]
 
     assert failed.status is FileStatus.FAILED
-    assert failed.error == str(CorruptPdfError())
+    assert failed.error == str(error)
 
 
-async def test_ocr_failure_details_go_to_the_logs_not_to_the_user(
-    runner: BatchRunner, extractor: FakeExtractor, caplog: pytest.LogCaptureFixture
+async def test_details_only_an_operator_can_act_on_go_to_the_logs_not_to_the_user(
+    runner: BatchRunner, drive_files: DriveFiles, caplog: pytest.LogCaptureFixture
 ) -> None:
-    [file] = _requests(1)
-    extractor.errors[f"{file.id}.pdf".encode()] = OcrFailedError("Error in pixReadMem")
+    identifier = file_id(1)
+    drive_files.answer(identifier, httpx.Response(200, text="<html>Google maintenance</html>"))
 
     with caplog.at_level(logging.INFO):
-        failed = _final(await _collect(runner, [file]))[file.id]
+        failed = _final(await _collect(runner, [FileRequest(id=identifier)]))[identifier]
 
-    assert failed.error == str(OcrFailedError("Error in pixReadMem"))
-    assert "pixReadMem" not in (failed.error or "")
-    assert "pixReadMem" in caplog.text
+    assert failed.error == str(UnexpectedDriveResponseError("detail"))
+    assert "UnexpectedDriveResponseError (" in caplog.text
 
 
 async def test_an_unexpected_error_fails_the_file_with_a_generic_message_and_is_logged(
-    runner: BatchRunner, extractor: FakeExtractor, caplog: pytest.LogCaptureFixture
+    runner: BatchRunner, drive_files: DriveFiles, caplog: pytest.LogCaptureFixture
 ) -> None:
-    files = _requests(2)
-    extractor.errors[f"{files[0].id}.pdf".encode()] = RuntimeError("internal detail")
+    broken, readable = file_id(0), file_id(1)
+    drive_files.answer(broken, RuntimeError("internal detail"))
+    drive_files.add(readable)
 
-    final = _final(await _collect(runner, files))
+    final = _final(await _collect(runner, [FileRequest(id=broken), FileRequest(id=readable)]))
 
-    failed = final[files[0].id]
+    failed = final[broken]
     assert failed.status is FileStatus.FAILED
     assert failed.error is not None
     assert failed.error.startswith("Something went wrong on the server")
     assert "internal detail" not in failed.error
     assert "internal detail" in caplog.text
-    assert final[files[1].id].status is FileStatus.DONE
+    assert final[readable].status is FileStatus.DONE
 
 
-async def test_files_are_processed_at_the_same_time_up_to_the_limit(
-    source: FakeSource, extractor: FakeExtractor
+async def test_sends_the_resource_key_to_drive(
+    runner: BatchRunner, drive_files: DriveFiles, respx_mock: respx.MockRouter
 ) -> None:
-    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=2)
+    file = FileRequest(id=file_id(1), resource_key="0-AbCd_Ef-12")
+    drive_files.add(file.id)
 
-    final = _final(await _collect(runner, _requests(5)))
+    final = _final(await _collect(runner, [file]))
 
-    assert len(final) == 5
-    assert source.most_active == 2
-
-
-async def test_the_limit_is_shared_by_batches_running_at_once(
-    source: FakeSource, extractor: FakeExtractor
-) -> None:
-    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=1)
-    first, second = _requests(2), [FileRequest(id=_file_id(number)) for number in (8, 9)]
-
-    await asyncio.gather(_collect(runner, first), _collect(runner, second))
-
-    assert source.most_active == 1
-
-
-async def test_a_second_batch_does_not_wait_for_the_whole_first_batch(
-    source: FakeSource, extractor: FakeExtractor
-) -> None:
-    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=2)
-    started: list[str] = []
-
-    async def run_batch(files: list[FileRequest]) -> None:
-        async for update in runner.run(files, LANGUAGES):
-            if update.status is FileStatus.PROCESSING:
-                started.append(update.file_id)
-
-    late_file = FileRequest(id=_file_id(99))
-
-    async def run_late_batch() -> None:
-        await asyncio.sleep(0)  # starts once the first batch has queued its files
-        await run_batch([late_file])
-
-    await asyncio.gather(run_batch(_requests(10)), run_late_batch())
-
-    # Takes the next free slot, right after the two files already running.
-    assert started.index(late_file.id) == 2
-
-
-async def test_a_closed_batch_keeps_its_slot_until_its_thread_ends(
-    source: FakeSource, extractor: FakeExtractor
-) -> None:
-    extractor.gate = threading.Event()
-    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=1)
-    async with aclosing(runner.run(_requests(1), LANGUAGES)) as closed_early:
-        async for update in closed_early:
-            if update.status is FileStatus.PROCESSING:
-                break
-        await asyncio.to_thread(extractor.started.wait, 5)  # the file is in its thread
-
-    seen: list[FileUpdate] = []
-
-    async def next_batch() -> None:
-        seen.extend(await _collect(runner, [FileRequest(id=_file_id(9))]))
-
-    next_batch_task = asyncio.create_task(next_batch())
-    await asyncio.sleep(0.05)
-    assert source.downloads == [(_file_id(0), MAX_FILE_BYTES)]  # still waiting for the slot
-
-    extractor.gate.set()
-    await next_batch_task
-
-    assert seen[-1].status is FileStatus.DONE
+    assert final[file.id].status is FileStatus.DONE
+    metadata_request = respx_mock.calls[0].request  # the file's type and size, from Drive
+    assert metadata_request.headers[RESOURCE_KEYS_HEADER] == f"{file.id}/0-AbCd_Ef-12"
 
 
 async def test_a_file_selected_twice_is_processed_once(
-    runner: BatchRunner, source: FakeSource
+    runner: BatchRunner, drive_files: DriveFiles
 ) -> None:
-    [file] = _requests(1)
+    [file] = _serve(drive_files, 1)
 
     updates = await _collect(runner, [file, file])
 
@@ -241,38 +233,121 @@ async def test_a_file_selected_twice_is_processed_once(
         FileStatus.PROCESSING,
         FileStatus.DONE,
     ]
-    assert len(source.downloads) == 1
+    assert drive_files.downloads == [file.id]
 
 
-async def test_passes_the_size_limit_resource_key_and_languages_on(
-    runner: BatchRunner, source: FakeSource, extractor: FakeExtractor
+# --- files processed at once ---------------------------------------------------------
+
+
+async def test_files_are_processed_at_the_same_time_up_to_the_limit(
+    drive: DriveClient, extractor: ExtractionRouter, drive_files: DriveFiles
 ) -> None:
-    file = FileRequest(id=_file_id(1), resource_key="0-AbCdEf")
+    runner = BatchRunner(drive, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=2)
 
-    await _collect(runner, [file])
+    final = _final(await _collect(runner, _serve(drive_files, 5)))
 
-    assert source.resource_keys == {file.id: "0-AbCdEf"}
-    assert source.downloads == [(file.id, MAX_FILE_BYTES)]
-    assert extractor.languages == [LANGUAGES]
+    assert len(final) == 5
+    assert drive_files.most_active == 2
+
+
+async def test_the_limit_is_shared_by_batches_running_at_once(
+    drive: DriveClient, extractor: ExtractionRouter, drive_files: DriveFiles
+) -> None:
+    runner = BatchRunner(drive, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=1)
+    files = _serve(drive_files, 4)
+
+    await asyncio.gather(_collect(runner, files[:2]), _collect(runner, files[2:]))
+
+    assert drive_files.most_active == 1
+
+
+async def test_a_second_batch_does_not_wait_for_the_whole_first_batch(
+    drive: DriveClient, extractor: ExtractionRouter, drive_files: DriveFiles
+) -> None:
+    runner = BatchRunner(drive, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=2)
+    *first_batch, late_file = _serve(drive_files, 11)
+    started: list[str] = []
+
+    async def run_batch(files: list[FileRequest]) -> None:
+        async for update in runner.run(files, LANGUAGES):
+            if update.status is FileStatus.PROCESSING:
+                started.append(update.file_id)
+
+    async def run_late_batch() -> None:
+        await asyncio.sleep(0)  # starts once the first batch has queued its files
+        await run_batch([late_file])
+
+    await asyncio.gather(run_batch(first_batch), run_late_batch())
+
+    # Takes the next free slot, right after the two files already running.
+    assert started.index(late_file.id) == 2
+
+
+class HeldExtractor:
+    """The real router, held in its worker thread until `release` is set.
+
+    A thread can't be stopped, so this is the one way to keep a file in its thread on demand.
+    """
+
+    def __init__(self, router: ExtractionRouter) -> None:
+        self._router = router
+        self.release = threading.Event()
+        self.started = threading.Event()
+
+    def extract(self, content: bytes, languages: Sequence[OcrLanguage]) -> ExtractionResult:
+        self.started.set()
+        self.release.wait(timeout=5)
+        return self._router.extract(content, languages)
+
+
+async def test_a_closed_batch_keeps_its_slot_until_its_thread_ends(
+    drive: DriveClient, extractor: ExtractionRouter, drive_files: DriveFiles
+) -> None:
+    held = HeldExtractor(extractor)
+    runner = BatchRunner(drive, held, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=1)
+    first, second = _serve(drive_files, 2)
+    async with aclosing(runner.run([first], LANGUAGES)) as closed_early:
+        async for update in closed_early:
+            if update.status is FileStatus.PROCESSING:
+                break
+        await asyncio.to_thread(held.started.wait, 5)  # the file is in its thread
+
+    seen: list[FileUpdate] = []
+
+    async def next_batch() -> None:
+        seen.extend(await _collect(runner, [second]))
+
+    next_batch_task = asyncio.create_task(next_batch())
+    await asyncio.sleep(0.05)
+    assert drive_files.downloads == [first.id]  # the next file still waits for the slot
+
+    held.release.set()
+    await next_batch_task
+
+    assert seen[-1].status is FileStatus.DONE
 
 
 async def test_closing_the_updates_early_stops_the_files_in_progress(
-    source: FakeSource, extractor: FakeExtractor
+    drive: DriveClient, extractor: ExtractionRouter, drive_files: DriveFiles
 ) -> None:
-    source.gate = asyncio.Event()  # never set: downloads wait until cancelled
-    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=2)
+    drive_files.gate = asyncio.Event()  # never set: downloads wait until cancelled
+    runner = BatchRunner(drive, extractor, max_file_bytes=MAX_FILE_BYTES, max_concurrent_files=2)
 
-    async with aclosing(runner.run(_requests(4), LANGUAGES)) as updates:
+    async with aclosing(runner.run(_serve(drive_files, 4), LANGUAGES)) as updates:
         async for update in updates:
             if update.status is FileStatus.PROCESSING:
-                await asyncio.sleep(0.01)  # both slots are now taken
+                await asyncio.sleep(0.05)  # both slots are now taken
                 break
 
-    assert source.cancelled == 2
-    assert len(source.downloads) == 2  # the two files still pending never started
+    assert drive_files.cancelled == 2
+    assert len(drive_files.downloads) == 2  # the two files still pending never started
 
 
 # --- a batch that can't start -------------------------------------------------------
+
+
+def _requests(count: int) -> list[FileRequest]:
+    return [FileRequest(id=file_id(number)) for number in range(count)]
 
 
 def test_an_empty_selection_is_refused(runner: BatchRunner) -> None:
@@ -281,18 +356,18 @@ def test_an_empty_selection_is_refused(runner: BatchRunner) -> None:
 
 
 def test_too_many_files_are_refused_before_any_work(
-    source: FakeSource, extractor: FakeExtractor
+    drive: DriveClient, extractor: ExtractionRouter
 ) -> None:
-    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_files=2)
+    runner = BatchRunner(drive, extractor, max_file_bytes=MAX_FILE_BYTES, max_files=2)
 
     with pytest.raises(TooManyFilesError, match="3 files were selected, but at most 2"):
         runner.run(_requests(3), LANGUAGES)
 
 
 def test_files_selected_twice_count_once_towards_the_limit(
-    source: FakeSource, extractor: FakeExtractor
+    drive: DriveClient, extractor: ExtractionRouter
 ) -> None:
-    runner = BatchRunner(source, extractor, max_file_bytes=MAX_FILE_BYTES, max_files=2)
+    runner = BatchRunner(drive, extractor, max_file_bytes=MAX_FILE_BYTES, max_files=2)
     files = _requests(2)
 
     runner.run([*files, *files], LANGUAGES)  # does not raise
@@ -305,28 +380,20 @@ def test_files_selected_twice_count_once_towards_the_limit(
         pytest.param(FileRequest(id="../about"), id="path"),
         pytest.param(FileRequest(id="short"), id="too-short"),
         pytest.param(FileRequest(id="A" * 101), id="too-long"),
-        pytest.param(FileRequest(id=_file_id(1), resource_key="0-key\r\nX-Evil: 1"), id="key"),
-        pytest.param(FileRequest(id=_file_id(1), resource_key=""), id="empty-key"),
+        pytest.param(FileRequest(id=file_id(1), resource_key="0-key\r\nX-Evil: 1"), id="key"),
+        pytest.param(FileRequest(id=file_id(1), resource_key=""), id="empty-key"),
     ],
 )
 def test_a_malformed_file_id_or_key_refuses_the_batch_before_any_work(
-    runner: BatchRunner, source: FakeSource, request_: FileRequest
+    runner: BatchRunner, respx_mock: respx.MockRouter, request_: FileRequest
 ) -> None:
-    files = [FileRequest(id=_file_id(0)), request_]
+    files = [FileRequest(id=file_id(0)), request_]
 
     with pytest.raises(InvalidSelectionError) as raised:
         runner.run(files, LANGUAGES)
 
     assert request_.id not in str(raised.value)
-    assert source.resource_keys == {}
-
-
-async def test_a_resource_key_from_drive_is_accepted(runner: BatchRunner) -> None:
-    file = FileRequest(id=_file_id(1), resource_key="0-AbCd_Ef-12")
-
-    final = _final(await _collect(runner, [file]))
-
-    assert final[file.id].status is FileStatus.DONE
+    assert not respx_mock.calls
 
 
 def test_a_batch_without_an_ocr_language_is_refused(runner: BatchRunner) -> None:
@@ -338,22 +405,22 @@ def test_a_batch_without_an_ocr_language_is_refused(runner: BatchRunner) -> None
     ("build", "message"),
     [
         (
-            lambda source, extractor: BatchRunner(
-                source, extractor, max_file_bytes=1, max_concurrent_files=0
+            lambda drive, extractor: BatchRunner(
+                drive, extractor, max_file_bytes=1, max_concurrent_files=0
             ),
             "max_concurrent_files must be at least 1",
         ),
         (
-            lambda source, extractor: BatchRunner(source, extractor, max_file_bytes=1, max_files=0),
+            lambda drive, extractor: BatchRunner(drive, extractor, max_file_bytes=1, max_files=0),
             "max_files must be at least 1",
         ),
     ],
 )
 def test_limits_that_would_process_nothing_are_refused(
-    source: FakeSource,
-    extractor: FakeExtractor,
-    build: Callable[[FakeSource, FakeExtractor], BatchRunner],
+    drive: DriveClient,
+    extractor: ExtractionRouter,
+    build: Callable[[DriveClient, ExtractionRouter], BatchRunner],
     message: str,
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        build(source, extractor)
+        build(drive, extractor)

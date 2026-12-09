@@ -1,14 +1,18 @@
-"""ExtractionRouter with a fake OCR engine: which extractor each kind of content goes to."""
+"""ExtractionRouter with the real PDFium and Tesseract: which pages go to OCR, and the limits.
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+Scanned pages are images drawn in code, placed on a page with no text layer. Tests that read
+text look for keywords, as OCR output can vary slightly between Tesseract versions. Tests
+that only check how a page was read render it at 72 dpi, which keeps them fast.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import pytest
 from PIL import Image
 
 from app.services.extraction.errors import (
     CorruptPdfError,
-    ExtractionError,
     ImageTooLargeError,
     OcrTimeoutError,
     UnsupportedFileError,
@@ -17,67 +21,57 @@ from app.services.extraction.models import ExtractionMethod, ExtractionResult, P
 from app.services.extraction.ocr import OcrLanguage
 from app.services.extraction.router import NO_TEXT_WARNING, ExtractionRouter
 from app.services.extraction.sniff import FileKind
-from tests.image_factory import encode
+from app.services.extraction.tesseract import TesseractOcrEngine
+from tests.image_factory import encode, text_image
+from tests.ocr_support import requires_tesseract, requires_text_shaping
 from tests.pdf_factory import ImagePage, make_pdf
 
-LANGUAGES = (OcrLanguage.FRENCH, OcrLanguage.ENGLISH)
-
-
-@dataclass
-class FakeOcrEngine:
-    """Answers every call with `text`, or raises `error`; records what it was given."""
-
-    text: str = "recognised text"
-    error: ExtractionError | None = None
-    calls: list[tuple[Image.Image, tuple[OcrLanguage, ...]]] = field(default_factory=list)
-
-    def recognise(self, image: Image.Image, languages: Sequence[OcrLanguage]) -> str:
-        self.calls.append((image, tuple(languages)))
-        if self.error is not None:
-            raise self.error
-        return self.text
-
-
-@dataclass
-class FakeClock:
-    now: float = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-@dataclass
-class SlowOcrEngine(FakeOcrEngine):
-    """Moves the clock forward by `seconds_per_page` for each page it reads."""
-
-    clock: FakeClock = field(default_factory=FakeClock)
-    seconds_per_page: float = 10.0
-
-    def recognise(self, image: Image.Image, languages: Sequence[OcrLanguage]) -> str:
-        self.clock.now += self.seconds_per_page
-        return super().recognise(image, languages)
+ENGLISH, FRENCH, ARABIC = OcrLanguage.ENGLISH, OcrLanguage.FRENCH, OcrLanguage.ARABIC
+# Enough to tell a page with text from a blank one, and much faster than the default 300.
+FAST_OCR_DPI = 72
+# A US Letter page scanned at 200 dpi.
+SCAN_SIZE = (1700, 2200)
+SCAN_MARGIN = (100, 150)
 
 
 @pytest.fixture
-def ocr() -> FakeOcrEngine:
-    return FakeOcrEngine()
+def router() -> ExtractionRouter:
+    """Reads scanned pages at the app's resolution, for the tests that check the text."""
+    return ExtractionRouter(TesseractOcrEngine())
 
 
 @pytest.fixture
-def router(ocr: FakeOcrEngine) -> ExtractionRouter:
-    return ExtractionRouter(ocr)
+def fast_router() -> ExtractionRouter:
+    """For the tests that only check which pages were read and how."""
+    return ExtractionRouter(TesseractOcrEngine(), ocr_dpi=FAST_OCR_DPI)
 
 
-def _png(size: tuple[int, int] = (40, 20)) -> bytes:
-    return encode(Image.new("RGB", size, "white"), "PNG")
+def _scanned_page(lines: list[str]) -> Image.Image:
+    """A white page with the text near the top, like a scanned letter."""
+    page = Image.new("L", SCAN_SIZE, "white")
+    page.paste(text_image(lines), SCAN_MARGIN)
+    return page
 
 
-def test_native_pdf_is_read_from_its_text_layer_without_ocr(
-    router: ExtractionRouter, ocr: FakeOcrEngine
-) -> None:
+def _blank_scan() -> Image.Image:
+    return Image.new("L", (60, 80), "white")
+
+
+def _blank_png() -> bytes:
+    return encode(Image.new("RGB", (40, 20), "white"), "PNG")
+
+
+def _methods(result: ExtractionResult) -> list[ExtractionMethod]:
+    return [page.method for page in result.pages]
+
+
+# --- what goes where ----------------------------------------------------------------
+
+
+def test_native_pdf_is_read_from_its_text_layer(router: ExtractionRouter) -> None:
     first, second = "Invoice 2026-001 for Acme", "Total amount due: 1250.00 EUR"
 
-    result = router.extract(make_pdf([first, second]), LANGUAGES)
+    result = router.extract(make_pdf([first, second]), [ENGLISH])
 
     assert result.kind is FileKind.PDF
     assert result.method is ExtractionMethod.PDF_PARSER
@@ -87,35 +81,77 @@ def test_native_pdf_is_read_from_its_text_layer_without_ocr(
     )
     assert result.text == f"{first}\n\n{second}"
     assert result.warnings == ()
-    assert ocr.calls == []
 
 
-@pytest.mark.parametrize(
-    ("content", "kind"),
-    [
-        (_png(), FileKind.PNG),
-        (encode(Image.new("RGB", (40, 20), "white"), "JPEG"), FileKind.JPEG),
-    ],
-)
-def test_image_goes_to_ocr_with_the_requested_languages(
-    router: ExtractionRouter, ocr: FakeOcrEngine, content: bytes, kind: FileKind
+@requires_tesseract
+@pytest.mark.parametrize(("image_format", "kind"), [("PNG", FileKind.PNG), ("JPEG", FileKind.JPEG)])
+def test_image_is_read_with_ocr(
+    router: ExtractionRouter, image_format: str, kind: FileKind
 ) -> None:
-    result = router.extract(content, LANGUAGES)
+    content = encode(text_image(["Invoice number 2026"], mode="RGB"), image_format)
 
-    assert result.kind is kind
+    result = router.extract(content, [ENGLISH])
+
+    assert (result.kind, result.method) == (kind, ExtractionMethod.OCR)
+    assert "Invoice" in result.text
+
+
+@requires_tesseract
+def test_scanned_pdf_is_read_with_ocr(router: ExtractionRouter) -> None:
+    pdf = make_pdf([_scanned_page(["Scanned invoice", "Total amount paid"])])
+
+    result = router.extract(pdf, [ENGLISH])
+
     assert result.method is ExtractionMethod.OCR
-    assert result.pages == (PageText(index=0, method=ExtractionMethod.OCR, text="recognised text"),)
-    [(image, languages)] = ocr.calls
-    assert (image.size, languages) == ((40, 20), LANGUAGES)
+    for keyword in ("Scanned", "invoice", "Total", "paid"):
+        assert keyword in result.text
 
 
-def test_image_is_prepared_before_ocr(router: ExtractionRouter, ocr: FakeOcrEngine) -> None:
-    transparent = encode(Image.new("RGBA", (10, 10), (0, 0, 0, 0)), "PNG")
+@requires_tesseract
+def test_mixed_pdf_keeps_the_text_layer_and_reads_only_the_scan(router: ExtractionRouter) -> None:
+    pdf = make_pdf(
+        [
+            "Rapport annuel de la société, page dactylographiée",
+            _scanned_page(["Annexe numérisée", "Facture réglée"]),
+            "Page de conclusion du rapport annuel",
+        ]
+    )
 
-    router.extract(transparent, LANGUAGES)
+    result = router.extract(pdf, [FRENCH])
 
-    [(image, _)] = ocr.calls
-    assert image.mode == "RGB"  # laid on white by load_image
+    assert result.method is ExtractionMethod.PDF_PARSER_AND_OCR
+    assert _methods(result) == [
+        ExtractionMethod.PDF_PARSER,
+        ExtractionMethod.OCR,
+        ExtractionMethod.PDF_PARSER,
+    ]
+    assert result.pages[0].text == "Rapport annuel de la société, page dactylographiée"
+    for keyword in ("Annexe", "numérisée", "Facture", "réglée"):
+        assert keyword in result.pages[1].text
+
+
+@requires_tesseract
+def test_scan_with_a_scanner_watermark_is_still_read_with_ocr(router: ExtractionRouter) -> None:
+    page = ImagePage(
+        _scanned_page(["Contrat de location", "Loyer mensuel"]), text="Scanned with CamScanner"
+    )
+
+    result = router.extract(make_pdf([page]), [FRENCH])
+
+    assert result.method is ExtractionMethod.OCR
+    for keyword in ("Contrat", "location", "Loyer", "mensuel"):
+        assert keyword in result.text
+
+
+@requires_tesseract
+@requires_text_shaping
+def test_scanned_arabic_page_is_read_with_all_languages_selected(router: ExtractionRouter) -> None:
+    pdf = make_pdf([_scanned_page(["مرحبا بالعالم", "الفاتورة رقم مدفوعة"])])
+
+    result = router.extract(pdf, [ARABIC, FRENCH, ENGLISH])
+
+    for keyword in ("مرحبا", "الفاتورة", "مدفوعة"):
+        assert keyword in result.text
 
 
 @pytest.mark.parametrize(
@@ -129,98 +165,33 @@ def test_image_is_prepared_before_ocr(router: ExtractionRouter, ocr: FakeOcrEngi
     ],
 )
 def test_content_that_is_not_pdf_png_or_jpeg_is_refused(
-    router: ExtractionRouter, ocr: FakeOcrEngine, content: bytes
+    router: ExtractionRouter, content: bytes
 ) -> None:
     with pytest.raises(UnsupportedFileError, match="not a real PDF, PNG or JPEG"):
-        router.extract(content, LANGUAGES)
-
-    assert ocr.calls == []
+        router.extract(content, [ENGLISH])
 
 
-def test_pdf_without_text_is_done_with_a_warning(ocr: FakeOcrEngine) -> None:
-    ocr.text = ""
-
-    result = ExtractionRouter(ocr).extract(make_pdf([None]), LANGUAGES)
-
-    assert result.text == ""
-    assert result.warnings == (NO_TEXT_WARNING,)
-
-
-def test_image_without_text_is_done_with_a_warning(ocr: FakeOcrEngine) -> None:
-    ocr.text = ""
-
-    result = ExtractionRouter(ocr).extract(_png(), LANGUAGES)
-
-    assert result.text == ""
-    assert result.warnings == (NO_TEXT_WARNING,)
-
-
-def test_unreadable_pdf_error_reaches_the_caller(router: ExtractionRouter) -> None:
-    with pytest.raises(CorruptPdfError):
-        router.extract(b"%PDF-1.7\nnot a real pdf", LANGUAGES)
-
-
-def test_ocr_error_reaches_the_caller(ocr: FakeOcrEngine) -> None:
-    ocr.error = OcrTimeoutError(60)
-
-    with pytest.raises(OcrTimeoutError):
-        ExtractionRouter(ocr).extract(_png(), LANGUAGES)
-
-
-def test_image_pixel_limit_is_configurable(ocr: FakeOcrEngine) -> None:
-    router = ExtractionRouter(ocr, max_image_pixels=100)
-
-    with pytest.raises(ImageTooLargeError):
-        router.extract(_png((20, 20)), LANGUAGES)
-
-    assert ocr.calls == []
-
-
-def test_requires_at_least_one_language(router: ExtractionRouter) -> None:
-    with pytest.raises(ValueError, match="at least one OCR language"):
-        router.extract(_png(), [])
-
-
-# --- scanned PDF pages ------------------------------------------------------------
-
-
-def _scan() -> Image.Image:
-    return Image.new("L", (60, 80), "white")
-
-
-def test_scanned_pdf_goes_to_ocr_page_by_page(ocr: FakeOcrEngine) -> None:
-    router = ExtractionRouter(ocr, ocr_dpi=72)
-
-    result = router.extract(make_pdf([_scan(), _scan()]), LANGUAGES)
-
-    assert result.method is ExtractionMethod.OCR
-    assert [(page.index, page.method) for page in result.pages] == [
-        (0, ExtractionMethod.OCR),
-        (1, ExtractionMethod.OCR),
-    ]
-    # Each page is rendered at the OCR resolution: US Letter at 72 dpi is 612 x 792 pixels.
-    assert [(image.size, languages) for image, languages in ocr.calls] == [
-        ((612, 792), LANGUAGES),
-        ((612, 792), LANGUAGES),
-    ]
-
-
-def test_mixed_pdf_sends_only_its_scanned_pages_to_ocr(
-    router: ExtractionRouter, ocr: FakeOcrEngine
+@requires_tesseract
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(make_pdf([Image.new("L", SCAN_SIZE, "white")]), id="blank-scanned-pdf"),
+        pytest.param(_blank_png(), id="blank-image"),
+    ],
+)
+def test_a_file_without_text_is_done_with_a_warning(
+    fast_router: ExtractionRouter, content: bytes
 ) -> None:
-    pdf = make_pdf(["Typed cover page of the report", _scan(), "Typed closing page of the report"])
+    result = fast_router.extract(content, [ENGLISH])
 
-    result = router.extract(pdf, LANGUAGES)
-
-    assert result.method is ExtractionMethod.PDF_PARSER_AND_OCR
-    assert result.pages == (
-        PageText(0, ExtractionMethod.PDF_PARSER, "Typed cover page of the report"),
-        PageText(1, ExtractionMethod.OCR, "recognised text"),
-        PageText(2, ExtractionMethod.PDF_PARSER, "Typed closing page of the report"),
-    )
-    assert len(ocr.calls) == 1
+    assert result.text == ""
+    assert result.warnings == (NO_TEXT_WARNING,)
 
 
+# --- when a page counts as scanned ----------------------------------------------------
+
+
+@requires_tesseract
 @pytest.mark.parametrize(
     ("page_text", "method"),
     [
@@ -231,9 +202,9 @@ def test_mixed_pdf_sends_only_its_scanned_pages_to_ocr(
     ],
 )
 def test_page_needs_enough_visible_text_to_skip_ocr(
-    router: ExtractionRouter, page_text: str, method: ExtractionMethod
+    fast_router: ExtractionRouter, page_text: str, method: ExtractionMethod
 ) -> None:
-    result = router.extract(make_pdf([page_text]), LANGUAGES)
+    result = fast_router.extract(make_pdf([page_text]), [ENGLISH])
 
     assert result.pages[0].method is method
 
@@ -243,56 +214,95 @@ def _visible_text(chars: int) -> str:
     return " ".join("a" * chars)
 
 
+@requires_tesseract
 @pytest.mark.parametrize(
     ("page", "method"),
     [
         pytest.param(
-            ImagePage(_scan(), text="Scanned with CamScanner"),
-            ExtractionMethod.OCR,
-            id="scan-with-a-watermark",
-        ),
-        pytest.param(
-            ImagePage(_scan(), text="Scanned with CamScanner", form_depth=2),
+            ImagePage(_blank_scan(), text="Scanned with CamScanner", form_depth=2),
             ExtractionMethod.OCR,
             id="scan-inside-forms-with-a-watermark",
         ),
         pytest.param(
-            ImagePage(_scan(), text=_visible_text(199)),
+            ImagePage(_blank_scan(), text=_visible_text(199)),
             ExtractionMethod.OCR,
             id="scan-with-199-chars-of-text",
         ),
         pytest.param(
-            ImagePage(_scan(), text=_visible_text(200)),
+            ImagePage(_blank_scan(), text=_visible_text(200)),
             ExtractionMethod.PDF_PARSER,
             id="searchable-scan-with-200-chars",
         ),
         pytest.param(
-            ImagePage(_scan(), boxes=((0, 0, 612, 600),), text="A typed caption under a photo"),
+            ImagePage(
+                _blank_scan(), boxes=((0, 0, 612, 600),), text="A typed caption under a photo"
+            ),
             ExtractionMethod.PDF_PARSER,
             id="photo-covering-76-percent",
         ),
         pytest.param(
-            ImagePage(_scan(), boxes=((500, 700, 100, 80),), text="Company letter with a logo"),
+            ImagePage(
+                _blank_scan(), boxes=((500, 700, 100, 80),), text="Company letter with a logo"
+            ),
             ExtractionMethod.PDF_PARSER,
             id="small-logo",
         ),
     ],
 )
 def test_page_mostly_covered_by_an_image_goes_to_ocr_unless_its_text_is_long(
-    router: ExtractionRouter, page: ImagePage, method: ExtractionMethod
+    fast_router: ExtractionRouter, page: ImagePage, method: ExtractionMethod
 ) -> None:
-    result = router.extract(make_pdf([page]), LANGUAGES)
+    result = fast_router.extract(make_pdf([page]), [ENGLISH])
 
     assert result.pages[0].method is method
 
 
-def test_long_scanned_pdf_stops_ocr_at_the_page_cap_and_says_so(ocr: FakeOcrEngine) -> None:
-    router = ExtractionRouter(ocr, max_ocr_pages=2)
-    pdf = make_pdf([_scan(), _scan(), "A typed page after the cap is still read", _scan(), _scan()])
+# --- errors -----------------------------------------------------------------------------
 
-    result = router.extract(pdf, LANGUAGES)
 
-    assert len(ocr.calls) == 2
+def test_unreadable_pdf_error_reaches_the_caller(router: ExtractionRouter) -> None:
+    with pytest.raises(CorruptPdfError):
+        router.extract(b"%PDF-1.7\nnot a real pdf", [ENGLISH])
+
+
+@requires_tesseract
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(_blank_png(), id="image"),
+        pytest.param(make_pdf(["Typed first page of the file", _blank_scan()]), id="scanned-page"),
+    ],
+)
+def test_ocr_error_reaches_the_caller(content: bytes) -> None:
+    router = ExtractionRouter(TesseractOcrEngine(timeout_seconds=0.001), ocr_dpi=FAST_OCR_DPI)
+
+    with pytest.raises(OcrTimeoutError):
+        router.extract(content, [ENGLISH])
+
+
+def test_image_pixel_limit_is_configurable() -> None:
+    router = ExtractionRouter(TesseractOcrEngine(), max_image_pixels=100)
+
+    with pytest.raises(ImageTooLargeError):
+        router.extract(encode(Image.new("RGB", (20, 20), "white"), "PNG"), [ENGLISH])
+
+
+def test_requires_at_least_one_language(router: ExtractionRouter) -> None:
+    with pytest.raises(ValueError, match="at least one OCR language"):
+        router.extract(_blank_png(), [])
+
+
+# --- limits -----------------------------------------------------------------------------
+
+
+@requires_tesseract
+def test_long_scanned_pdf_stops_ocr_at_the_page_cap_and_says_so() -> None:
+    router = ExtractionRouter(TesseractOcrEngine(), ocr_dpi=FAST_OCR_DPI, max_ocr_pages=2)
+    scan = _blank_scan()
+    pdf = make_pdf([scan, scan, "A typed page after the cap is still read", scan, scan])
+
+    result = router.extract(pdf, [ENGLISH])
+
     assert [(page.index, page.method) for page in result.pages] == [
         (0, ExtractionMethod.OCR),
         (1, ExtractionMethod.OCR),
@@ -304,11 +314,11 @@ def test_long_scanned_pdf_stops_ocr_at_the_page_cap_and_says_so(ocr: FakeOcrEngi
     )
 
 
-def test_long_pdf_is_read_up_to_the_page_cap_and_says_so(ocr: FakeOcrEngine) -> None:
-    router = ExtractionRouter(ocr, max_pdf_pages=2)
+def test_long_pdf_is_read_up_to_the_page_cap_and_says_so() -> None:
+    router = ExtractionRouter(TesseractOcrEngine(), max_pdf_pages=2)
     pdf = make_pdf([f"Typed page number {number} of the report" for number in range(1, 6)])
 
-    result = router.extract(pdf, LANGUAGES)
+    result = router.extract(pdf, [ENGLISH])
 
     assert [page.index for page in result.pages] == [0, 1]
     assert result.warnings == (
@@ -317,48 +327,47 @@ def test_long_pdf_is_read_up_to_the_page_cap_and_says_so(ocr: FakeOcrEngine) -> 
     )
 
 
-def test_pdf_at_the_page_cap_is_read_whole_without_a_warning(ocr: FakeOcrEngine) -> None:
-    router = ExtractionRouter(ocr, max_pdf_pages=2)
+def test_pdf_at_the_page_cap_is_read_whole_without_a_warning() -> None:
+    router = ExtractionRouter(TesseractOcrEngine(), max_pdf_pages=2)
     pdf = make_pdf(["Typed first page of the report", "Typed second page of the report"])
 
-    result = router.extract(pdf, LANGUAGES)
+    result = router.extract(pdf, [ENGLISH])
 
     assert len(result.pages) == 2
     assert result.warnings == ()
 
 
-def test_scanned_page_is_rendered_within_the_pixel_limit(ocr: FakeOcrEngine) -> None:
-    router = ExtractionRouter(ocr, max_image_pixels=10_000)
+@dataclass
+class SlowPagesClock:
+    """A clock that moves 10 seconds each time the router reads it: as if each page took 10 s.
 
-    router.extract(make_pdf([_scan()]), LANGUAGES)
+    The router reads it once to set its deadline, then once before each page after the first.
+    """
 
-    [(image, _)] = ocr.calls
-    assert image.width * image.height <= 10_000
+    now: float = 0.0
+    seconds_per_page: float = 10.0
 
-
-def test_ocr_error_on_a_scanned_page_reaches_the_caller(ocr: FakeOcrEngine) -> None:
-    ocr.error = OcrTimeoutError(60)
-
-    with pytest.raises(OcrTimeoutError):
-        ExtractionRouter(ocr).extract(
-            make_pdf(["Typed first page of the file", _scan()]), LANGUAGES
-        )
+    def __call__(self) -> float:
+        reading = self.now
+        self.now += self.seconds_per_page
+        return reading
 
 
-def _slow_router(time_limit_seconds: float) -> tuple[ExtractionRouter, SlowOcrEngine]:
-    ocr = SlowOcrEngine(seconds_per_page=10)
-    router = ExtractionRouter(ocr, time_limit_seconds=time_limit_seconds, clock=ocr.clock)
-    return router, ocr
+def _typed_pages(count: int) -> bytes:
+    return make_pdf([f"Typed page number {number} of the report" for number in range(1, count + 1)])
+
+
+def _router_with_limit(time_limit_seconds: float) -> ExtractionRouter:
+    return ExtractionRouter(
+        TesseractOcrEngine(), time_limit_seconds=time_limit_seconds, clock=SlowPagesClock()
+    )
 
 
 def test_pdf_stops_at_the_time_limit_and_keeps_the_pages_read() -> None:
-    router, ocr = _slow_router(time_limit_seconds=25)
+    result = _router_with_limit(25).extract(_typed_pages(5), [ENGLISH])
 
-    result = router.extract(make_pdf([_scan()] * 5), LANGUAGES)
-
-    # 10 seconds per page: pages 1 to 3 start before the limit, page 4 would start after it.
+    # Pages 1 to 3 start before the 25-second limit, page 4 would start after it.
     assert [page.index for page in result.pages] == [0, 1, 2]
-    assert len(ocr.calls) == 3
     assert result.warnings == (
         "Reading stopped at the 25-second limit for one PDF: pages 4 to 5 were not read. "
         "Split the PDF into smaller files to read them.",
@@ -366,9 +375,7 @@ def test_pdf_stops_at_the_time_limit_and_keeps_the_pages_read() -> None:
 
 
 def test_time_limit_warning_names_a_single_unread_page() -> None:
-    router, _ = _slow_router(time_limit_seconds=25)
-
-    result = router.extract(make_pdf([_scan()] * 4), LANGUAGES)
+    result = _router_with_limit(25).extract(_typed_pages(4), [ENGLISH])
 
     assert result.warnings == (
         "Reading stopped at the 25-second limit for one PDF: page 4 was not read. "
@@ -377,9 +384,7 @@ def test_time_limit_warning_names_a_single_unread_page() -> None:
 
 
 def test_pdf_read_within_the_time_limit_has_no_warning() -> None:
-    router, _ = _slow_router(time_limit_seconds=31)
-
-    result = router.extract(make_pdf([_scan()] * 3), LANGUAGES)
+    result = _router_with_limit(31).extract(_typed_pages(3), [ENGLISH])
 
     assert len(result.pages) == 3
     assert result.warnings == ()
@@ -397,10 +402,10 @@ def test_pdf_read_within_the_time_limit_has_no_warning() -> None:
     ],
 )
 def test_limits_that_would_read_nothing_are_refused(
-    ocr: FakeOcrEngine, build: Callable[[FakeOcrEngine], ExtractionRouter], message: str
+    build: Callable[[TesseractOcrEngine], ExtractionRouter], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        build(ocr)
+        build(TesseractOcrEngine())
 
 
 # --- the result ---------------------------------------------------------------------
