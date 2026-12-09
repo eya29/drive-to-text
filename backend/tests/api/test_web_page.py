@@ -55,6 +55,13 @@ def test_an_unknown_api_path_still_gets_a_json_404(client: TestClient) -> None:
     assert response.json() == {"detail": "Not Found"}
 
 
+def test_a_wrong_method_on_an_api_path_still_gets_a_405(client: TestClient) -> None:
+    response = client.get("/api/folders")  # the route only takes POST
+
+    assert response.status_code == 405
+    assert response.headers["allow"] == "POST"
+
+
 def test_the_page_can_not_be_left_through_its_folder(client: TestClient) -> None:
     assert client.get("/assets/..%2F..%2Fpyproject.toml").status_code == 404
 
