@@ -119,3 +119,47 @@ jobs:
         run: npm test
       - name: build
         run: npm run build
+
+  licences:
+    name: Licences (allow-list)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only what ships is checked: the runtime dependencies, never the dev tools. An allow-list,
+    # not a block-list: a licence nobody has reviewed fails the build until LICENSES.md covers
+    # it and it is added here.
+    env:
+      PYTHON_LICENCES: "Apache-2.0;BSD-3-Clause;MIT;MIT License;MIT-CMU;PSF-2.0;Mozilla Public License 2.0 (MPL 2.0);BSD-3-Clause, Apache-2.0, dependency licenses"
+      FRONTEND_LICENCES: "MIT;OFL-1.1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.10.x"
+          working-directory: backend
+          enable-cache: true
+      # The project itself is MIT, like the repository, so it is left out of the check.
+      - name: Python runtime dependencies
+        working-directory: backend
+        run: |
+          uv sync --locked --no-dev
+          uvx --from pip-licenses==5.5.5 pip-licenses --python .venv/bin/python \
+            --ignore-packages drive-to-text-backend --allow-only "$PYTHON_LICENCES"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # npm query lists the packages the page ships, with the licence each one declares.
+      - name: Frontend runtime dependencies
+        working-directory: frontend
+        run: |
+          npm ci
+          refused=$(npm query .prod | jq --raw-output --arg allowed "$FRONTEND_LICENCES" \
+            '.[] | select(.license | IN($allowed | split(";")[]) | not)
+                 | "\(.name)@\(.version): \(.license)"')
+          if [ -n "$refused" ]; then
+            echo "::error::Licences not on the allow-list (see LICENSES.md):"
+            echo "$refused"
+            exit 1
+          fi
+
