@@ -189,19 +189,19 @@ async def test_a_client_that_leaves_stops_the_batch(
     app.dependency_overrides[get_services] = lambda: services
     body = json.dumps({"files": selection}).encode()
     request_sent = False
-    client_left = asyncio.Event()
 
     async def receive() -> dict[str, Any]:
         nonlocal request_sent
         if not request_sent:
             request_sent = True
             return {"type": "http.request", "body": body, "more_body": False}
-        await client_left.wait()
+        # The tab is closed once both files are downloading: each first fetches its details
+        # from Drive, so a disconnect sent earlier could find one still doing that.
+        await drive_files.wait_until(lambda: drive_files.active == 2)
         return {"type": "http.disconnect"}
 
-    async def send(message: MutableMapping[str, Any]) -> None:
-        if b'"status":"processing"' in message.get("body", b""):
-            client_left.set()  # the tab is closed while files are downloading
+    async def send(_message: MutableMapping[str, Any]) -> None:
+        """The response is not read: only the disconnect matters."""
 
     scope = {
         "type": "http",
@@ -219,4 +219,7 @@ async def test_a_client_that_leaves_stops_the_batch(
     }
     await asyncio.wait_for(app(scope, receive, send), timeout=5)
 
-    assert drive_files.cancelled == 2  # both downloads stopped
+    # The stream may have been paused between two events when the client left. Then the
+    # batch stops as the abandoned stream is closed, a moment after the response ends.
+    await asyncio.wait_for(drive_files.wait_until(lambda: drive_files.cancelled == 2), timeout=5)
+    assert drive_files.active == 0  # both downloads stopped

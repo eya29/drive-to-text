@@ -5,6 +5,7 @@ is replaced, since tests can't depend on a real folder, a key or the network.
 """
 
 import asyncio
+from collections.abc import Callable
 
 import httpx
 import respx
@@ -29,7 +30,7 @@ class DriveFiles:
 
     Downloads take a moment, so files of a batch overlap, and can be held with `gate` (an
     asyncio.Event) to keep files in progress. It counts how many run at once, and how many
-    were cancelled.
+    were cancelled; `wait_until` waits for those counts to reach a state.
     """
 
     def __init__(self, respx_mock: respx.MockRouter) -> None:
@@ -39,6 +40,7 @@ class DriveFiles:
         self.active = 0
         self.most_active = 0
         self.cancelled = 0
+        self._changed = asyncio.Event()
 
     def add(
         self,
@@ -76,10 +78,17 @@ class DriveFiles:
         else:
             self._respx_mock.get(url).mock(return_value=response)
 
+    async def wait_until(self, condition: Callable[[], bool]) -> None:
+        """Wait until `condition` holds, checking it each time a download starts or ends."""
+        while not condition():
+            self._changed.clear()
+            await self._changed.wait()
+
     async def _download(self, identifier: str, body: bytes) -> httpx.Response:
         self.downloads.append(identifier)
         self.active += 1
         self.most_active = max(self.most_active, self.active)
+        self._changed.set()
         try:
             if self.gate is not None:
                 await self.gate.wait()
@@ -89,4 +98,5 @@ class DriveFiles:
             raise
         finally:
             self.active -= 1
+            self._changed.set()
         return httpx.Response(200, content=body)

@@ -16,7 +16,7 @@ import pytest
 from app.services.extraction.ocr import OcrLanguage
 from app.services.extraction.readiness import OcrReadinessCheck
 from app.services.extraction.tesseract import TesseractOcrEngine
-from tests.ocr_support import TESSDATA_VARIABLE, requires_tesseract
+from tests.ocr_support import TESSDATA_VARIABLE, installed_tessdata, requires_tesseract
 
 pytestmark = pytest.mark.anyio
 
@@ -68,7 +68,10 @@ async def test_reports_a_missing_language_pack(readiness: OcrReadinessCheck) -> 
             id="no-tesseract",
         ),
         pytest.param(
-            TesseractOcrEngine(timeout_seconds=0.001), "did not list its language packs", id="hung"
+            TesseractOcrEngine(timeout_seconds=0.001),
+            "did not list its language packs",
+            id="hung",
+            marks=requires_tesseract,  # the real Tesseract, stopped by its timeout
         ),
     ],
 )
@@ -104,10 +107,11 @@ async def test_a_fixed_install_is_reported_ready_once_the_cache_expires(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    packs = installed_tessdata()
     monkeypatch.setenv(TESSDATA_VARIABLE, str(tmp_path))
     assert not (await readiness.check()).is_ready
 
-    monkeypatch.delenv(TESSDATA_VARIABLE)  # the packs are installed again
+    monkeypatch.setenv(TESSDATA_VARIABLE, str(packs))  # the packs are installed again
     clock.now += CACHE_SECONDS
 
     assert (await readiness.check()).is_ready
