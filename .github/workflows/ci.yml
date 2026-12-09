@@ -163,3 +163,61 @@ jobs:
             exit 1
           fi
 
+  docker:
+    name: Docker image (build, read files, start)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: docker build --tag drive-to-text:ci .
+      # The backend job tests on Ubuntu (glibc); the image is Alpine (musl), with its own
+      # Tesseract build. So the image itself reads a PNG and a PDF with a scanned page, using
+      # the PDF builder from the tests (mounted read-only, not part of the image).
+      - name: Read an image and a PDF inside the image
+        run: |
+          docker run --rm --interactive --volume "$PWD/backend/tests:/app/tests:ro" \
+            --entrypoint python drive-to-text:ci - <<'EOF'
+          from PIL import Image, ImageDraw, ImageFont
+
+          from app.services.extraction.models import ExtractionMethod
+          from app.services.extraction.ocr import OcrLanguage
+          from app.services.extraction.router import ExtractionRouter
+          from app.services.extraction.tesseract import TesseractOcrEngine
+          from tests.image_factory import encode
+          from tests.pdf_factory import make_pdf
+
+          # A US Letter page scanned at 200 dpi, with a line of text near the top.
+          scan = Image.new("L", (1700, 2200), "white")
+          font = ImageFont.load_default(60)
+          ImageDraw.Draw(scan).text((100, 150), "Invoice number 2026", fill="black", font=font)
+          router = ExtractionRouter(TesseractOcrEngine())
+
+          image = router.extract(encode(scan, "PNG"), [OcrLanguage.ENGLISH])
+          assert image.method is ExtractionMethod.OCR, image
+          assert "Invoice" in image.text, image
+          pdf = router.extract(make_pdf(["Typed cover page of the report", scan]), [OcrLanguage.ENGLISH])
+          assert pdf.method is ExtractionMethod.PDF_PARSER_AND_OCR, pdf
+          assert "Invoice" in pdf.pages[1].text, pdf
+          print("Read in the image:", image.text, "|", pdf.text.replace("\n", " "))
+          EOF
+      # The image must start and report healthy: Tesseract and its three languages work. A
+      # placeholder key is enough, since nothing here calls Google.
+      - name: Start and wait until healthy
+        run: |
+          docker run --detach --name app --publish 8000:8000 \
+            --env DRIVE_API_KEY=ci-placeholder drive-to-text:ci
+          for attempt in $(seq 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' app)
+            if [ "$status" != starting ]; then break; fi
+            sleep 2
+          done
+          if [ "$status" != healthy ]; then
+            echo "::error::The container is $status after $attempt checks"
+            docker logs app
+            exit 1
+          fi
+      - name: Serves the page and the API
+        run: |
+          curl --fail --silent http://localhost:8000/ | grep --quiet '<title>Drive-to-Text</title>'
+          curl --fail --silent http://localhost:8000/api/health/ready
